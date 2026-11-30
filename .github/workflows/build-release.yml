@@ -1,14 +1,20 @@
 name: Build and release
+run-name: Release ${{ inputs.release_tag }}
 
 on:
-  pull_request:
-  push:
-    branches: [main, master]
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing release tag (e.g. v0.2.0)'
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ inputs.release_tag }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,8 +22,36 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
+  resolve_tag:
+    name: Resolve release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+    steps:
+      - name: Validate tag name
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          if [[ "$RELEASE_TAG" != v?* ]] || ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+            echo '::error::Enter a v-prefixed tag name, such as v0.2.0.'
+            exit 1
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+          persist-credentials: false
+      - name: Pin release commit
+        id: tag
+        shell: bash
+        run: |
+          commit=$(git rev-parse --verify 'HEAD^{commit}')
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+
   windows:
     name: Windows (x86-64 MSVC)
+    needs: resolve_tag
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -26,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ needs.resolve_tag.outputs.commit }}
           persist-credentials: false
       - name: Set up Rust
         run: |
@@ -49,6 +84,7 @@ jobs:
 
   arch:
     name: Arch Linux (x86-64)
+    needs: resolve_tag
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     timeout-minutes: 60
@@ -61,6 +97,7 @@ jobs:
           pacman -Syu --noconfirm --needed git rust pkgconf gtk3 webkit2gtk-4.1
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ needs.resolve_tag.outputs.commit }}
           persist-credentials: false
       - name: Test and build
         run: |
@@ -81,11 +118,13 @@ jobs:
 
   macos:
     name: macOS (Apple silicon)
+    needs: resolve_tag
     runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ needs.resolve_tag.outputs.commit }}
           persist-credentials: false
       - name: Compile and test with stable Rust
         shell: bash
@@ -110,28 +149,35 @@ jobs:
 
   release:
     name: Publish tagged release
-    needs: [windows, arch, macos]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [resolve_tag, windows, arch, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-    concurrency:
-      group: release-${{ github.ref }}
-      cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           path: dist
           merge-multiple: true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+          path: release-tag-check
+          persist-credentials: false
       - name: Checksum archives and publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BUILT_COMMIT: ${{ needs.resolve_tag.outputs.commit }}
         shell: bash
         run: |
+          tagged_commit=$(git -C release-tag-check rev-parse --verify 'HEAD^{commit}')
+          if [[ "$tagged_commit" != "$BUILT_COMMIT" ]]; then
+            echo '::error::The release tag moved during the build. Run the workflow again for the current tag.'
+            exit 1
+          fi
           cd dist
           assets=(
             project-analyser-windows-x86_64.zip

@@ -73,6 +73,10 @@ To measure the scanner alone on a local 500-project fixture, run `cargo test --l
 
 On Windows, run `./scripts/validate-windows.ps1 -Detach` to run the checks and release build independently of the terminal. Each run writes `pid.txt`, `stdout.log`, `stderr.log`, and a final `exit-code.txt` under `target/validation/windows-*`. Exit code `0` means all checks passed. If the file is absent, check the PID and logs before starting another run.
 
-[Build and release](.github/workflows/build-release.yml) runs on pull requests, pushes to `main` or `master`, and manual dispatch. It uploads Windows x86-64, Arch Linux x86-64, and macOS Apple silicon archives, each with the bundled font licenses. When a `v*` tag is pushed to a GitHub repository with Actions enabled, the workflow waits for all three platform jobs, then publishes the three archives and `SHA256SUMS`. Re-running a failed publish can resume the draft without overwriting an already published release.
+[Build and release](.github/workflows/build-release.yml) runs **only on manual dispatch**. Branch pushes, tag pushes, and pull requests do not start it.
+
+1. Make sure this workflow is on the default branch and a `v`-prefixed tag (for example, `v0.2.0`) already exists on GitHub at the commit you want to release.
+2. Go to **Actions → Build and release → Run workflow** and enter the tag in the required `release_tag` field. From the GitHub CLI, you can also run `gh workflow run build-release.yml -f release_tag=v0.2.0`.
+3. The workflow builds the tagged commit on Windows x86-64, Arch Linux x86-64, and macOS Apple silicon. After all three jobs succeed, it publishes the archives, bundled font licenses within the archives, and `SHA256SUMS`. A rerun can resume a draft without overwriting an already published release.
 
 Embedded fonts: Inter and JetBrains Mono, both under the SIL Open Font License (`src/ui/web/*-OFL.txt`).
