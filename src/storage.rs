@@ -68,6 +68,8 @@ impl Tag {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Annotation {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub display_name: String,
     pub description: String,
     pub tags: BTreeSet<Tag>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -247,6 +249,18 @@ impl Library {
             annotations.remove(&key);
         }
         true
+    }
+
+    /// Set a dashboard-only alias; an empty name restores the detected name.
+    pub fn set_display_name(&mut self, project: &Path, name: &str) -> bool {
+        let name: String = name.trim().chars().take(120).collect();
+        self.edit_annotation(project, |entry| {
+            if entry.display_name == name {
+                return false;
+            }
+            entry.display_name = name;
+            true
+        })
     }
 
     pub fn set_notes(&mut self, project: &Path, notes: String) -> bool {
@@ -653,6 +667,27 @@ mod tests {
         assert_eq!(data.scan_history()[0].folders, data.folders());
         assert_eq!(data.scan_history()[0].elapsed_ms, 12);
         assert!(!project.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn project_alias_round_trips_and_can_be_cleared() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store {
+            path: dir.path().join("library.json"),
+        };
+        let project = dir.path().join("original");
+        let mut library = Library::default();
+        assert!(library.set_display_name(&project, "  Dashboard alias  "));
+        assert!(!library.set_display_name(&project, "Dashboard alias"));
+        store.save(&library)?;
+        let mut library = store.load()?;
+        assert_eq!(
+            library.annotation(&project).unwrap().display_name,
+            "Dashboard alias"
+        );
+        assert!(library.set_display_name(&project, "  "));
+        assert!(library.annotation(&project).is_none());
         Ok(())
     }
 

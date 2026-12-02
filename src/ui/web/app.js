@@ -153,6 +153,7 @@ function renderDetails(project) {
   setContent($("detail-heading"), `${star(project, true)}<h2 class="ellipsis spacer" title="${text(project.name)}">${text(project.name)}</h2><span class="ch">${text(projectTypeLabel(project.kind))}</span>`);
   $("detail-path").textContent = shortPath(project.path, workspace.home, workspace.windows);
   $("detail-path").title = project.path;
+  $("display_name").placeholder = project.detected_name;
   setContent($("status-value"), `${statusDot(project.statuses)}<span>${text(statusSummary(project.statuses))}</span>`);
   const remote = primaryRemote(project);
   setContent($("repo-property"), `<span>Git</span>${lockIcon}<span class="t2 git-value ellipsis" title="${text(remote ? remoteName(remote) : "")}">
@@ -161,7 +162,7 @@ function renderDetails(project) {
   setContent($("stack"), chips(project.stack));
   setContent($("tags"), labelChips(project, "tag", project.tags));
   setContent($("versions"), labelChips(project, "version", project.versions));
-  for (const field of ["summary", "notes"]) {
+  for (const field of ["display_name", "summary", "notes"]) {
     const input = $(field);
     if (!sameProject || document.activeElement !== input) input.value = project[field];
     input.disabled = !workspace.editable;
@@ -224,7 +225,7 @@ function openLinkedProject(id) {
   starred = false;
   showDetails = true;
   selected = id;
-  $("version-search").value = "";
+  $("project-search").value = $("version-search").value = "";
   render();
 }
 
@@ -260,13 +261,10 @@ function openMenu(name, button) {
     const typeGroups = [...projectTypeGroups(), ["Platform and DSL filters", Object.entries(secondaryFilters)]];
     const options = typeGroups.map(([group, entries]) => `<optgroup label="${text(group)}">${entries.map(([key, label]) =>
       `<option value="${key}">${text(label)}</option>`).join("")}</optgroup>`).join("");
-    setContent(popup, `<label class="menu-label" for="project-search">Search projects</label>
-      <input class="in" id="project-search" type="search" placeholder="Name, path, stack, tags…">
-      <label class="menu-label" for="kind-filter">Type</label>
+    setContent(popup, `<label class="menu-label" for="kind-filter">Type</label>
       <select class="in" id="kind-filter"><option value="">All project types</option>
         ${options}</select>
       <button class="btn menu-footer" data-action="reset">Clear filters</button>`);
-    $("project-search").value = query;
     $("kind-filter").value = kind;
   } else if (name === "display") {
     setContent(popup, `<label class="check-option"><input type="checkbox" id="grouped"${grouped ? " checked" : ""}>Group projects by type</label>
@@ -281,7 +279,7 @@ function openMenu(name, button) {
   const rect = anchor.getBoundingClientRect();
   popup.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - popup.offsetWidth - 8))}px`;
   popup.style.top = `${Math.max(8, Math.min(rect.bottom + 5, innerHeight - popup.offsetHeight - 8))}px`;
-  popup.querySelector("input")?.focus();
+  popup.querySelector("input, select")?.focus();
 }
 
 document.addEventListener("click", event => {
@@ -306,7 +304,7 @@ document.addEventListener("click", event => {
       break;
     case "kind": page = "projects"; starred = false; kind = kind === value ? "" : value; break;
     case "starred": starred = !starred; break;
-    case "reset": kind = query = ""; starred = false; $("version-search").value = ""; closeMenu(true); break;
+    case "reset": kind = query = ""; starred = false; $("project-search").value = $("version-search").value = ""; closeMenu(true); break;
     case "select": selected = decodeURIComponent(value); showDetails = true; break;
     case "open-folder": case "open-repository":
       if (editorId != null) post("open", {id: editorId, target: action === "open-folder" ? "folder" : "repository"});
@@ -328,8 +326,12 @@ document.addEventListener("input", ({target}) => {
   if (target.id === "project-search" || target.id === "version-search") render();
 });
 
+$("display_name").addEventListener("keydown", event => {
+  if (event.key === "Enter") event.target.blur();
+});
+
 document.addEventListener("change", ({target}) => {
-  if (target.id === "summary" || target.id === "notes") saveText(target.id);
+  if (["display_name", "summary", "notes"].includes(target.id)) saveText(target.id);
   else if (target.dataset.task) edit("toggle_todo", {task: Number(target.dataset.task), value: target.checked});
   else if (target.id === "kind-filter") { kind = target.value; render(); }
   else if (target.id === "grouped") { grouped = target.checked; render(); }

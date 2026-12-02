@@ -74,13 +74,23 @@ pub fn scan(
 fn project_view(project: &Project, library: &Library) -> Value {
     let path = &project.path;
     let annotation = library.annotation(path);
+    let detected_name = project.name();
+    let display_name = annotation
+        .map(|a| a.display_name.as_str())
+        .unwrap_or_default();
+    let name = if display_name.is_empty() {
+        detected_name.as_ref()
+    } else {
+        display_name
+    };
     let kind = project.classification();
     let mobile = matches!(
         kind,
         ProjectKind::Android | ProjectKind::Ios | ProjectKind::AndroidAndIos | ProjectKind::Mobile
     );
     json!({
-        "id": path_key(path), "name": project.name(), "path": path.to_string_lossy(),
+        "id": path_key(path), "name": name, "detected_name": detected_name,
+        "display_name": display_name, "path": path.to_string_lossy(),
         "kind": kind.key(), "stack": project.stack,
         "android": project.is_android(), "ios": project.is_ios(),
         "groovy": !mobile && project.is_gradle_groovy(),

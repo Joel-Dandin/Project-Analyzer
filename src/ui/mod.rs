@@ -56,6 +56,7 @@ enum Command {
 #[serde(tag = "field", rename_all = "snake_case")]
 enum Edit {
     Star { value: bool },
+    DisplayName { value: String },
     Summary { value: String },
     Notes { value: String },
     Status { value: BTreeSet<Tag> },
@@ -185,6 +186,7 @@ impl Dashboard {
         let library = &mut self.library;
         let changed = match edit {
             Edit::Star { value } => library.set_favorite(&path, value),
+            Edit::DisplayName { value } => library.set_display_name(&path, &value),
             Edit::Notes { value } => library.set_notes(&path, value.chars().take(8_000).collect()),
             Edit::Tag { value, present } => library.set_custom_tag(&path, &value, present),
             Edit::Version { value, present } => library.set_version_label(&path, &value, present),

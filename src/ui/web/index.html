@@ -53,6 +53,7 @@
       <div class="row toolbar" id="toolbar">
         <button class="btn" id="filter-button" data-action="popover" data-menu="filter" aria-haspopup="dialog" aria-expanded="false">+ Filter</button>
         <button class="btn" id="starred-filter" data-action="starred" aria-pressed="false">☆ Starred</button>
+        <input class="in project-search" id="project-search" type="search" aria-label="Search projects" placeholder="Search projects…">
         <input class="in version-search" id="version-search" type="search" aria-label="Version search" placeholder="Search version label…">
         <span class="spacer"></span>
         <span class="t3 cache" id="cache"></span>
@@ -94,6 +95,7 @@
                 <form data-add="version"><input class="in add-label version-input" aria-label="Add version" placeholder="+ Add version" maxlength="64"></form>
               </div>
             </div>
+            <div><label class="lb" for="display_name">Display name</label><input class="in" id="display_name" maxlength="120" aria-describedby="name-hint"><div class="t3 name-hint" id="name-hint">Leave blank to use the detected name.</div></div>
             <div class="text-fields">
               <div><label class="lb" for="summary">Summary</label><textarea class="in" id="summary" rows="4" maxlength="8000"></textarea></div>
               <div><label class="lb" for="notes">Notes</label><textarea class="in" id="notes" rows="4" maxlength="8000"></textarea></div>
