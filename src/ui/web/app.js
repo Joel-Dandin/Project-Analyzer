@@ -2,6 +2,31 @@
 
 const $ = id => document.getElementById(id);
 const post = (action, args = {}) => window.ipc.postMessage(JSON.stringify({action, ...args}));
+const checkpoints = new Map();
+let checkpointTimer;
+function flushCheckpoints(key) {
+  if (key != null) {
+    const send = checkpoints.get(key);
+    checkpoints.delete(key);
+    send?.();
+    return;
+  }
+  clearTimeout(checkpointTimer);
+  checkpointTimer = undefined;
+  const pending = [...checkpoints.values()];
+  checkpoints.clear();
+  for (const send of pending) send();
+}
+function queueCheckpoint(key, send) {
+  checkpoints.set(key, send);
+  checkpointTimer ??= setTimeout(flushCheckpoints, 700);
+}
+window.prepareClose = () => {
+  flushCheckpoints();
+  post("close_flushed");
+};
+const projectTextFields = ["display_name", "summary", "notes"];
+const textCheckpointKey = (id, field) => JSON.stringify([id, field]);
 const content = new WeakMap();
 const setContent = (element, html) => {
   if (content.get(element) === html) return;
@@ -162,9 +187,11 @@ function renderDetails(project) {
   setContent($("stack"), chips(project.stack));
   setContent($("tags"), labelChips(project, "tag", project.tags));
   setContent($("versions"), labelChips(project, "version", project.versions));
-  for (const field of ["display_name", "summary", "notes"]) {
+  for (const field of projectTextFields) {
     const input = $(field);
-    if (!sameProject || document.activeElement !== input) input.value = project[field];
+    if (!sameProject || document.activeElement !== input) {
+      input.value = checkpoints.get(textCheckpointKey(project.id, field))?.value ?? project[field];
+    }
     input.disabled = !workspace.editable;
   }
   $("change-status").disabled = !workspace.editable;
@@ -242,12 +269,6 @@ function openLinkedProject(id) {
 
 function edit(field, args, id = editorId) {
   if (workspace.editable && id != null) post("edit", {id, field, ...args});
-}
-
-function saveText(field) {
-  const input = $(field);
-  const project = workspace.projects.find(item => item.id === editorId);
-  if (project && input.value !== project[field]) edit(field, {value: input.value});
 }
 
 function closeMenu(restore = false) {
@@ -333,6 +354,12 @@ document.addEventListener("click", event => {
 });
 
 document.addEventListener("input", ({target}) => {
+  if (projectTextFields.includes(target.id) && editorId != null && workspace.editable) {
+    const id = editorId, field = target.id, value = target.value;
+    const send = () => edit(field, {value}, id);
+    send.value = value;
+    queueCheckpoint(textCheckpointKey(id, field), send);
+  }
   if (target.id === "project-search") query = target.value.trim().toLowerCase();
   if (target.id === "project-search" || target.id === "version-search") render();
 });
@@ -342,7 +369,7 @@ $("display_name").addEventListener("keydown", event => {
 });
 
 document.addEventListener("change", ({target}) => {
-  if (["display_name", "summary", "notes"].includes(target.id)) saveText(target.id);
+  if (projectTextFields.includes(target.id) && editorId != null) flushCheckpoints(textCheckpointKey(editorId, target.id));
   else if (target.dataset.task) edit("toggle_todo", {task: Number(target.dataset.task), value: target.checked});
   else if (target.id === "kind-filter") { kind = target.value; render(); }
   else if (target.id === "grouped") { grouped = target.checked; render(); }

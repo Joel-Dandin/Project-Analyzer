@@ -2,12 +2,19 @@ mod board;
 mod launch;
 mod workspace;
 
-use std::{borrow::Cow, collections::BTreeSet, path::PathBuf, sync::Arc, thread, time::Instant};
+use std::{
+    borrow::Cow,
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 use project_analyser::{
     scanner::{ScanControl, ScanReport},
-    storage::{Library, Store, Tag, path_key},
+    storage::{DraftUpdate, Library, Store, Tag, path_key},
 };
 use serde::Deserialize;
 use tao::{
@@ -45,6 +52,10 @@ enum Command {
     Board {
         request: board::Request,
     },
+    Checkpoint {
+        draft: DraftUpdate,
+    },
+    CloseFlushed,
     Edit {
         id: String,
         #[serde(flatten)]
@@ -85,6 +96,7 @@ struct Dashboard {
     saving: bool,
     dirty: bool,
     closing: bool,
+    close_deadline: Option<Instant>,
     active: Option<Arc<[ScanControl]>>,
     scanned_folders: usize,
     notice: Option<String>,
@@ -94,6 +106,14 @@ struct Dashboard {
 }
 
 impl Dashboard {
+    fn finish_close(&mut self, proxy: &EventLoopProxy<Message>) {
+        self.close_deadline = None;
+        self.closing = true;
+        if !self.saving && self.store.is_some() && self.storage_error.is_some() {
+            self.save(proxy);
+        }
+    }
+
     fn notify(&mut self, text: impl Into<String>) {
         let id = self.notification.as_ref().map_or(1, |(id, _)| id + 1);
         self.notification = Some((id, text.into()));
@@ -528,11 +548,23 @@ pub fn run() -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                app.cancel();
-                if app.saving {
-                    app.closing = true;
-                } else {
-                    *flow = ControlFlow::Exit;
+                if !app.closing && app.close_deadline.is_none() {
+                    app.cancel();
+                    if app.ready && view.evaluate_script("window.prepareClose()").is_ok() {
+                        app.close_deadline = Some(Instant::now() + Duration::from_secs(2));
+                    } else {
+                        app.finish_close(&proxy);
+                    }
+                }
+            }
+            Event::UserEvent(Message::Command(Command::CloseFlushed))
+                if app.close_deadline.is_some() =>
+            {
+                app.finish_close(&proxy);
+            }
+            Event::UserEvent(Message::Command(Command::Checkpoint { draft })) => {
+                if !app.closing && app.store.is_some() && app.library.checkpoint(draft) {
+                    app.save(&proxy);
                 }
             }
             Event::UserEvent(Message::Command(Command::Board { request })) => {
@@ -551,14 +583,30 @@ pub fn run() -> Result<()> {
                 }
             }
             Event::UserEvent(message) => {
+                let loaded = matches!(message, Message::Loaded(Ok(_)));
                 app.update(message, &window, &proxy, started);
-                if app.closing && !app.saving {
-                    *flow = ControlFlow::Exit;
-                } else if let Err(error) = app.publish(&view) {
+                let result = if loaded {
+                    send_json(&view, "receiveRecovery", app.library.recovery())
+                } else {
+                    Ok(())
+                };
+                if !app.closing
+                    && let Err(error) = result.and_then(|()| app.publish(&view))
+                {
                     eprintln!("Could not update dashboard: {error:#}");
                 }
             }
             _ => {}
+        }
+        if let Some(deadline) = app.close_deadline {
+            if Instant::now() >= deadline {
+                app.finish_close(&proxy);
+            } else {
+                *flow = ControlFlow::WaitUntil(deadline);
+            }
+        }
+        if app.closing && !app.saving {
+            *flow = ControlFlow::Exit;
         }
     });
 }

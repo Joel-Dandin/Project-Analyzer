@@ -17,8 +17,10 @@ use tempfile::NamedTempFile;
 
 use crate::scanner::ScanReport;
 
+mod drafts;
 mod ideas;
 
+pub use drafts::{DraftUpdate, Recovery};
 pub use ideas::{IDEA_TITLE_LIMIT, Idea, IdeaDraft, IdeaStatus, MARKDOWN_LIMIT};
 use ideas::{IdeaBoard, truncate_markdown};
 
@@ -140,6 +142,8 @@ pub struct Library {
     scratchpads: Arc<BTreeMap<String, String>>,
     #[serde(default)]
     ideas: Arc<IdeaBoard>,
+    #[serde(default, skip_serializing_if = "Recovery::is_empty")]
+    recovery: Arc<Recovery>,
     // None means the dashboard predates multiple scan folders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folders: Option<Vec<PathBuf>>,
@@ -159,6 +163,7 @@ impl Default for Library {
             favorites: Arc::new(BTreeSet::new()),
             scratchpads: Arc::default(),
             ideas: Arc::default(),
+            recovery: Arc::default(),
             folders: None,
             scan_history: Vec::new(),
             scan_pending: false,
@@ -171,6 +176,22 @@ fn arc_map_empty(map: &BTreeMap<String, String>) -> bool {
 }
 
 impl Library {
+    pub fn recovery(&self) -> &Recovery {
+        &self.recovery
+    }
+
+    pub fn checkpoint(&mut self, draft: DraftUpdate) -> bool {
+        if let DraftUpdate::Idea {
+            id: Some(id),
+            value: Some(_),
+        } = &draft
+            && self.idea(*id).is_none()
+        {
+            return false;
+        }
+        Arc::make_mut(&mut self.recovery).update(draft)
+    }
+
     pub fn scratchpad(&self, project: &Path) -> &str {
         self.scratchpads
             .get(&path_key(project))
@@ -672,6 +693,41 @@ mod tests {
         assert_eq!(data.scan_history()[0].folders, data.folders());
         assert_eq!(data.scan_history()[0].elapsed_ms, 12);
         assert!(!project.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn unfinished_edits_round_trip_without_changing_saved_ideas_or_scratchpads() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("project");
+        let id = path_key(&path);
+        let store = Store {
+            path: dir.path().join("dashboard.json"),
+        };
+        let mut library = Library::default();
+        library.set_scratchpad(&path, "Saved scratchpad".into());
+        assert!(library.checkpoint(DraftUpdate::Scratchpad {
+            id: id.clone(),
+            value: Some("".into())
+        }));
+        let request = serde_json::json!({"kind": "idea", "id": null, "value": {
+            "title": "", "markdown": "Unfinished idea", "status": "promoted", "tags_text": "raw,  "
+        }});
+        assert!(library.checkpoint(serde_json::from_value(request)?));
+        store.save(&library)?;
+        let mut library = store.load()?;
+        let recovery = serde_json::to_value(library.recovery())?;
+        assert_eq!(recovery["scratchpads"][&id], "");
+        assert_eq!(recovery["ideas"]["new"]["markdown"], "Unfinished idea");
+        assert_eq!(recovery["ideas"]["new"]["tags_text"], "raw,  ");
+        assert_eq!(library.scratchpad(&path), "Saved scratchpad");
+        assert!(library.ideas().is_empty());
+        assert!(library.checkpoint(DraftUpdate::Scratchpad { id, value: None }));
+        assert!(library.checkpoint(DraftUpdate::Idea {
+            id: None,
+            value: None
+        }));
+        assert!(library.recovery().is_empty());
         Ok(())
     }
 

@@ -5,6 +5,19 @@ const ideaBoards = (() => {
   const modes = {write: "Write", split: "Split", preview: "Preview"};
   const scratchDrafts = new Map(), ideaDrafts = new Map(), requests = new Map();
   const newIdea = "new";
+  let recoveredScratch = new Map(), recoveredIdeas = new Map();
+  window.receiveRecovery = ({scratchpads, ideas}) => {
+    recoveredScratch = new Map(Object.entries(scratchpads ?? {}));
+    recoveredIdeas = new Map(Object.entries(ideas ?? {}));
+    if (selectedIdea == null) {
+      const first = recoveredIdeas.has(newIdea) ? newIdea : recoveredIdeas.keys().next().value;
+      if (first != null) selectedIdea = first === newIdea ? newIdea : Number(first);
+    }
+  };
+  const checkpointKey = (kind, id) => JSON.stringify([kind, id]);
+  function checkpoint(kind, id, value) {
+    queueCheckpoint(checkpointKey(kind, id), () => post("checkpoint", {draft: {kind, id, value}}));
+  }
   let nextToken = 0, scratch = null, activeIdea = null, selectedIdea = null;
   let scratchEditor, ideaEditor, form, knownProjects, projectOptions;
   let projectsById = new Map(), ideaFilter = "", confirmDelete = false;
@@ -100,7 +113,8 @@ const ideaBoards = (() => {
 
   const alteredScratch = draft => draft.markdown !== draft.saved;
   const saveStatus = (draft, dirty) => draft.error || (draft.loading ? "Loading…" : draft.pending ? "Saving…"
-    : dirty ? "Unsaved changes" : workspace.storage_error && workspace.editable ? "Save failed · use Retry save"
+    : workspace.storage_error && workspace.editable ? "Save failed · use Retry save"
+    : dirty ? "Draft · not published"
     : workspace.saving ? "Saving…" : "Saved locally");
 
   function scratchControls() {
@@ -117,10 +131,13 @@ const ideaBoards = (() => {
       if (project) {
         let draft = scratchDrafts.get(project.id);
         if (!draft) {
-          draft = {id: project.id, markdown: "", saved: "", loading: project.has_scratchpad};
+          const recovered = recoveredScratch.get(project.id);
+          recoveredScratch.delete(project.id);
+          draft = {id: project.id, markdown: recovered ?? "", saved: "", loading: project.has_scratchpad};
           scratchDrafts.set(project.id, draft);
           if (draft.loading) request("read_scratchpad", {id: draft.id}).then(value => {
-            draft.markdown = draft.saved = value;
+            draft.saved = value;
+            draft.markdown = recovered ?? value;
           }).catch(error => { draft.error = error; draft.unavailable = true; }).finally(() => {
             draft.loading = false;
             if (scratch === draft) showScratchpad(project);
@@ -129,7 +146,7 @@ const ideaBoards = (() => {
         scratch = draft;
       }
     }
-    scratchEditor.bind(scratch, workspace.editable && !scratch?.loading && !scratch?.unavailable);
+    scratchEditor.bind(scratch, workspace.editable && !scratch?.loading && !scratch?.unavailable && !scratch?.pending);
     scratchControls();
   }
 
@@ -137,8 +154,10 @@ const ideaBoards = (() => {
     const draft = scratch;
     if (!draft || $("scratch-save").disabled) return;
     const markdown = draft.markdown;
+    flushCheckpoints(checkpointKey("scratchpad", draft.id));
     draft.pending = true;
     draft.error = "";
+    scratchEditor.bind(draft, false);
     scratchControls();
     try {
       draft.saved = await request("save_scratchpad", {id: draft.id, markdown});
@@ -159,6 +178,11 @@ const ideaBoards = (() => {
   const tagText = tags => tags.join(", ");
   const dirtyIdea = draft => draft.loaded && (draft.title !== draft.saved.title || draft.markdown !== draft.saved.markdown
     || draft.status !== draft.saved.status || draft.tagsText !== tagText(draft.saved.tags) || draft.project_id !== draft.saved.project_id);
+  const ideaDraftId = key => key === newIdea ? null : key;
+  function checkpointIdea(draft) {
+    checkpoint("idea", ideaDraftId(draft.key), dirtyIdea(draft) ? {title: draft.title, markdown: draft.markdown,
+      status: draft.status, project_id: draft.project_id, tags_text: draft.tagsText} : null);
+  }
   function forgetClean(draft) {
     if (draft && !dirtyIdea(draft) && !draft.pending && !draft.loading) ideaDrafts.delete(draft.key);
   }
@@ -166,12 +190,19 @@ const ideaBoards = (() => {
     if (ideaDrafts.has(key)) return ideaDrafts.get(key);
     const blank = makeDraft();
     const draft = {key, ...blank, saved: blank, tagsText: "", loaded: key === newIdea};
+    const recovered = recoveredIdeas.get(String(key));
+    recoveredIdeas.delete(String(key));
+    const restore = () => {
+      if (recovered) Object.assign(draft, recovered, {tagsText: recovered.tags_text});
+    };
     ideaDrafts.set(key, draft);
+    if (draft.loaded) restore();
     if (!draft.loaded) {
       draft.loading = true;
       request("read_idea", {id: key}).then(idea => {
         const saved = fieldsOf(idea);
         Object.assign(draft, saved, {saved, loaded: true, tagsText: tagText(saved.tags)});
+        restore();
       }).catch(error => { draft.error = error; }).finally(() => {
         draft.loading = false;
         if (draft === activeIdea && page === "ideas") renderIdeaEditor(true);
@@ -225,7 +256,7 @@ const ideaBoards = (() => {
       ideaEditor.bind(null, false);
       return;
     }
-    const editable = workspace.editable;
+    const editable = workspace.editable && !draft.pending;
     if (force) {
       for (const [id, value] of [["idea-title", draft.title], ["idea-status", draft.status], ["idea-tags", draft.tagsText]]) {
         if ($(id).value !== value) $(id).value = value;
@@ -273,10 +304,11 @@ const ideaBoards = (() => {
     if (!draft || $("idea-save").disabled) return;
     const fields = fieldsOf(draft), tagsText = draft.tagsText;
     fields.tags = tagsText.split(",").map(tag => tag.trim()).filter(Boolean);
+    flushCheckpoints(checkpointKey("idea", ideaDraftId(draft.key)));
     draft.pending = true;
     draft.error = "";
     confirmDelete = false;
-    ideaControls();
+    renderIdeaEditor(false);
     try {
       const idea = await request("save_idea", {id: draft.key === newIdea ? null : draft.key, draft: fields});
       const saved = fieldsOf(idea);
@@ -307,8 +339,9 @@ const ideaBoards = (() => {
     if (!draft || draft.pending || draft.key === newIdea) return;
     if (!confirmDelete) { confirmDelete = true; ideaControls(); return; }
     confirmDelete = false;
+    flushCheckpoints(checkpointKey("idea", draft.key));
     draft.pending = true;
-    ideaControls();
+    renderIdeaEditor(false);
     try {
       await request("remove_idea", {id: draft.key});
       ideaDrafts.delete(draft.key);
@@ -322,9 +355,11 @@ const ideaBoards = (() => {
   function init() {
     scratchEditor = markdownEditor($("scratch-markdown"), "Project scratchpad, Markdown", draft => {
       draft.error = ""; scratchControls();
+      checkpoint("scratchpad", draft.id, alteredScratch(draft) ? draft.markdown : null);
     });
     ideaEditor = markdownEditor($("idea-markdown"), "Idea body, Markdown", draft => {
       draft.error = ""; confirmDelete = false; ideaControls();
+      checkpointIdea(draft);
     });
     $("scratch-save").addEventListener("click", saveScratchpad);
     $("scratchpad").addEventListener("keydown", event => {
@@ -353,10 +388,13 @@ const ideaBoards = (() => {
         if (field === "status" && target.value !== "promoted") activeIdea.project_id = null;
         if (field === "status" || field === "project_id") renderLink();
         ideaControls();
+        checkpointIdea(activeIdea);
       });
     }
     $("idea-discard").addEventListener("click", () => {
       const {key, saved} = activeIdea;
+      checkpoint("idea", ideaDraftId(key), null);
+      flushCheckpoints(checkpointKey("idea", ideaDraftId(key)));
       if (key === newIdea) {
         ideaDrafts.delete(newIdea);
         selectedIdea = activeIdea = null;

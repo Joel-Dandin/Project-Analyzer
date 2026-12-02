@@ -1,7 +1,7 @@
 //! Typed, on-demand reads, writes, and offline previews for the two idea boards.
 
 use anyhow::{Context as _, Result, ensure};
-use project_analyser::storage::{IdeaDraft, IdeaStatus, Library, MARKDOWN_LIMIT};
+use project_analyser::storage::{DraftUpdate, IdeaDraft, IdeaStatus, Library, MARKDOWN_LIMIT};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,6 +63,7 @@ impl Operation {
                 let path = workspace::project(library, &id, |p| p.path.clone())
                     .context("Project is no longer in the current scan.")?;
                 changed = library.set_scratchpad(&path, markdown);
+                changed |= library.checkpoint(DraftUpdate::Scratchpad { id, value: None });
                 json!(library.scratchpad(&path))
             }
             Self::ReadIdea { id } => json!(library.idea(id).context("Idea no longer exists.")?),
@@ -83,16 +84,25 @@ impl Operation {
                         "Choose a project from the current scan."
                     );
                 }
+                let previous = id;
                 let (id, updated) = library
                     .save_idea(id, draft)
                     .context("Could not save this idea.")?;
                 changed = updated;
+                changed |= library.checkpoint(DraftUpdate::Idea {
+                    id: previous,
+                    value: None,
+                });
                 json!(library.idea(id))
             }
             Self::RemoveIdea { id } => {
                 ensure!(editable, "Local data is read-only.");
                 changed = library.remove_idea(id);
                 ensure!(changed, "Idea no longer exists.");
+                library.checkpoint(DraftUpdate::Idea {
+                    id: Some(id),
+                    value: None,
+                });
                 Value::Null
             }
             Self::Preview { markdown } => json!(preview(&markdown)),
