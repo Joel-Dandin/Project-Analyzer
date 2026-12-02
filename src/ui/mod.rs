@@ -88,10 +88,17 @@ struct Dashboard {
     active: Option<Arc<[ScanControl]>>,
     scanned_folders: usize,
     notice: Option<String>,
+    notification: Option<(u64, String)>,
+    pending_save_notice: Option<&'static str>,
     storage_error: Option<String>,
 }
 
 impl Dashboard {
+    fn notify(&mut self, text: impl Into<String>) {
+        let id = self.notification.as_ref().map_or(1, |(id, _)| id + 1);
+        self.notification = Some((id, text.into()));
+    }
+
     fn set_folders(&mut self, folders: Vec<PathBuf>, proxy: &EventLoopProxy<Message>) {
         self.library.set_folders(folders);
         if self.library.folders().is_empty() {
@@ -204,6 +211,7 @@ impl Dashboard {
             }
         };
         if changed {
+            self.pending_save_notice = Some("Project changes saved.");
             self.save(proxy);
         }
     }
@@ -227,9 +235,13 @@ impl Dashboard {
                 file.persist(&path)?;
                 Ok(())
             };
-            self.notice = save()
-                .err()
-                .map(|error| format!("Could not export statistics: {error:#}"));
+            match save() {
+                Ok(()) => {
+                    self.notice = None;
+                    self.notify("Statistics exported.");
+                }
+                Err(error) => self.notice = Some(format!("Could not export statistics: {error:#}")),
+            }
         }
     }
 
@@ -312,12 +324,17 @@ impl Dashboard {
                 self.library.scan_pending = false;
                 match result {
                     Ok(Some(report)) if !cancelled => {
-                        self.library.record_workspace_scan(Arc::new(report))
+                        let count = report.projects.len();
+                        self.library.record_workspace_scan(Arc::new(report));
+                        self.notify(format!(
+                            "Scan complete · {count} {} found.",
+                            if count == 1 { "project" } else { "projects" }
+                        ));
                     }
                     Err(error) if !cancelled => {
                         self.notice = Some(format!("Scan failed · {error:#}"))
                     }
-                    _ => self.notice = Some("Scan cancelled".into()),
+                    _ => self.notify("Scan cancelled."),
                 }
                 self.save(proxy);
             }
@@ -333,6 +350,8 @@ impl Dashboard {
                         self.storage_error = None;
                         if self.dirty {
                             self.save(proxy);
+                        } else if let Some(notice) = self.pending_save_notice.take() {
+                            self.notify(notice);
                         }
                     }
                     Err(error) => {
@@ -357,6 +376,7 @@ impl Dashboard {
             self.storage_error.as_deref(),
         );
         state["saving"] = self.saving.into();
+        state["notification"] = serde_json::to_value(&self.notification)?;
         state["version"] = env!("CARGO_PKG_VERSION").into();
         send_json(view, "receive", &state)
     }
@@ -519,6 +539,7 @@ pub fn run() -> Result<()> {
                 if app.ready && !app.loading && !app.closing {
                     let (reply, changed) = request.apply(&mut app.library, app.store.is_some());
                     let result = if changed {
+                        app.pending_save_notice = Some("Board changes saved.");
                         app.save(&proxy);
                         app.publish(&view)
                     } else {

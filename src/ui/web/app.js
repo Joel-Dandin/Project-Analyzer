@@ -208,7 +208,17 @@ function render() {
   renderDetails(project);
 }
 
+let notificationId, notificationTimer;
+function showNotification(notification) {
+  if (!notification || notification[0] === notificationId) return;
+  notificationId = notification[0];
+  clearTimeout(notificationTimer);
+  $("toast").textContent = notification[1];
+  notificationTimer = setTimeout(() => { $("toast").textContent = ""; }, 4500);
+}
+
 window.receive = next => {
+  showNotification(next.notification);
   $("app-version").textContent = next.version ? `v${next.version}` : "";
   loadProjectTypes(next.project_types ?? []);
   workspace = {...next, projects: next.projects.map(project => ({...project,
