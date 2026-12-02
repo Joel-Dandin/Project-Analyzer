@@ -479,6 +479,11 @@ pub struct Store {
 }
 
 impl Store {
+    #[cfg(all(target_os = "windows", feature = "gui"))]
+    pub fn webview_data_dir(&self) -> PathBuf {
+        self.path.with_file_name("WebView2")
+    }
+
     pub fn for_user() -> Result<Self> {
         // Lets tests and portable installs keep dashboard.json away from the user profile.
         if let Some(dir) = std::env::var_os("PROJECT_ANALYSER_DATA_DIR") {

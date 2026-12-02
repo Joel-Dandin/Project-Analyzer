@@ -357,6 +357,7 @@ impl Dashboard {
             self.storage_error.as_deref(),
         );
         state["saving"] = self.saving.into();
+        state["version"] = env!("CARGO_PKG_VERSION").into();
         send_json(view, "receive", &state)
     }
 }
@@ -377,6 +378,11 @@ fn asset(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
                 200,
                 "text/html; charset=utf-8",
                 include_bytes!("web/index.html"),
+            ),
+            ("GET", "/logo.svg") => (
+                200,
+                "image/svg+xml",
+                include_bytes!("../../assets/project-analyser.svg"),
             ),
             ("GET", "/mockup.css") => (
                 200,
@@ -437,14 +443,36 @@ fn dashboard_url(url: &str) -> bool {
 pub fn run() -> Result<()> {
     let started = Instant::now();
     let events = EventLoopBuilder::<Message>::with_user_event().build();
+    #[cfg(not(target_os = "macos"))]
+    let icon = Some(tao::window::Icon::from_rgba(
+        include_bytes!("../../assets/project-analyser-32.rgba").to_vec(),
+        32,
+        32,
+    )?);
+    #[cfg(target_os = "macos")]
+    let icon = None;
     let window = WindowBuilder::new()
-        .with_title("Project Analyzer")
+        .with_title(concat!("Project Analyzer · v", env!("CARGO_PKG_VERSION")))
+        .with_window_icon(icon)
         .with_inner_size(LogicalSize::new(1440, 900))
         .with_min_inner_size(LogicalSize::new(800, 540))
         .build(&events)?;
     let proxy = events.create_proxy();
     let ipc = proxy.clone();
-    let builder = WebViewBuilder::new()
+    // WebView2 still needs a user-data folder in InPrivate mode. An explicit
+    // context prevents it from using <executable>.WebView2 next to the binary.
+    #[cfg(target_os = "windows")]
+    let mut context = {
+        let path = Store::for_user()?.webview_data_dir();
+        std::fs::create_dir_all(&path)
+            .with_context(|| format!("Could not create WebView2 data folder {}", path.display()))?;
+        wry::WebContext::new(Some(dunce::canonicalize(path)?))
+    };
+    #[cfg(target_os = "windows")]
+    let builder = WebViewBuilder::new_with_web_context(&mut context);
+    #[cfg(not(target_os = "windows"))]
+    let builder = WebViewBuilder::new();
+    let builder = builder
         .with_url(URL)
         .with_incognito(true)
         .with_background_color((8, 9, 10, 255))

@@ -209,6 +209,7 @@ function render() {
 }
 
 window.receive = next => {
+  $("app-version").textContent = next.version ? `v${next.version}` : "";
   loadProjectTypes(next.project_types ?? []);
   workspace = {...next, projects: next.projects.map(project => ({...project,
     tags: project.tags ?? [], versions: project.versions ?? [], statuses: project.statuses ?? [],

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Project Analyzer</title>
   <link rel="stylesheet" href="mockup.css">
   <link rel="stylesheet" href="layout.css">
@@ -17,13 +17,9 @@
   <div class="app-shell">
     <aside class="sidebar" aria-label="Workspace">
       <div class="row brand">
-        <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-          <rect width="32" height="32" rx="8" fill="#5E6AD2"></rect>
-          <path d="M7 12a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2z" fill="#fff"></path>
-          <circle cx="17" cy="18" r="3.3" fill="none" stroke="#5E6AD2" stroke-width="1.8"></circle>
-          <path d="m19.5 20.5 3 3" stroke="#5E6AD2" stroke-width="2" stroke-linecap="round"></path>
-        </svg>
+        <img src="logo.svg" width="24" height="24" alt="">
         <b>Project Analyzer</b>
+        <span class="mono t3 app-version" id="app-version"></span>
       </div>
       <div class="row scan-actions">
         <button class="btn pri" id="start" data-action="start">Start scan</button>

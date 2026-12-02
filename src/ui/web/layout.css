@@ -28,7 +28,9 @@ button:not(:disabled):hover:is(.nav, .btn:not(.pri), .ib) { background: var(--ho
 .app-shell { height: 100vh; display: flex; padding: 8px 8px 8px 0; }
 .sidebar { width: 244px; padding: 12px 10px; display: flex; flex-direction: column; flex: none; }
 .brand { height: 32px; flex: none; padding: 0 6px; gap: 9px; }
-.brand b { font-weight: 600; letter-spacing: -.01em; }
+.brand b { font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
+.brand img { flex: none; }
+.app-version { margin-left: auto; font-size: 10px; }
 .scan-actions { flex: none; margin-top: 10px; }
 .scan-actions .btn { flex: 1; }
 .sidebar-scroll { min-height: 0; overflow: auto; margin-top: 12px; }
