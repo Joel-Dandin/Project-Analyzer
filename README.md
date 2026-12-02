@@ -8,6 +8,8 @@ Use a current stable Rust toolchain (1.90 or newer) and the checked-in `Cargo.lo
 
 ### Windows (x86-64 MSVC)
 
+The executable is a Windows GUI app and does not open its own console window. The current version is shown next to the logo and in the window title.
+
 Install Visual Studio Build Tools with **Desktop development with C++**. The WebView2 runtime ships with Windows 11 and current Windows 10 updates; install the Evergreen runtime from Microsoft if it is missing.
 
 ```powershell
@@ -40,11 +42,11 @@ The workflow builds an Apple silicon command-line archive. It is not a signed, n
 
 ## Use the dashboard
 
-1. **Scan folders.** Click **+ Choose folder** (or **Start scan** on first launch) and select one or more folders. A folder inside an already selected folder is covered by its parent. Remove a folder with **×** while no scan is running.
+1. **Scan folders.** Click **+ Choose folder** (or **Start scan** on first launch) and select one or more folders. A folder inside an already selected folder is covered by its parent. Adding a folder refreshes the inventory across all selected roots automatically. Remove a folder with **×** while no scan is running.
 2. **Start scan / Rescan.** The header shows `Scanning · n of m folders`. Use **Cancel scan** to stop; a cancelled scan keeps the previous results. On launch the last saved results appear immediately ("Cached … · refreshing") while a fresh scan runs.
 3. **Browse.** The sidebar groups project types under **Web**, **Mobile**, **Build system**, and **Other**. Every project has one primary type; the sidebar, inventory, project details, and statistics use the same labels. Click a type again to clear it.
-4. **Filter.** **+ Filter** searches name, path, stack, Git host/owner/repository, summary, notes, tags, versions, and status. Its platform and DSL filters can match projects with a different primary type. **☆ Starred** shows favorites only. **Search version label…** matches version labels. **Display** groups by type and toggles the details pane.
-5. **Project details.** Use **Open folder** next to the path or **Open in browser** next to the Git repository. The details also contain status, stack, tags, versions, summary, notes, to-dos, and status history. The project's Markdown **Scratchpad** is separate from notes and to-dos. Pick **Write**, **Split**, or **Preview**, then click **Save scratchpad**.
+4. **Filter.** **Search projects…** matches display and detected names, path, stack, Git host/owner/repository, summary, notes, tags, versions, and status. The **+ Filter** platform and DSL options can match projects with a different primary type. **☆ Starred** shows favorites only. **Search version label…** matches version labels. **Display** groups by type and toggles the details pane.
+5. **Project details.** Use **Open folder** next to the path or **Open in browser** next to the Git repository. Set **Display name** to rename the project in the dashboard only; clear the field to restore the detected name. The details also contain status, stack, tags, versions, summary, notes, to-dos, and status history. The project's Markdown **Scratchpad** is separate from notes and to-dos. Pick **Write**, **Split**, or **Preview**, then click **Save scratchpad**.
 6. **Idea board.** Open **Idea board → + New idea** for an independent project idea. Add a title, Markdown, tags, and a status, then click **Save idea**. Search by title, tags, or the opening snippet, or filter by status. Choose **Promoted** and select an existing scanned project to link the idea; this doesn't create any files or folders. **Ctrl+Enter** (or **⌘+Enter** on macOS) saves in either editor.
 7. **Statistics.** Totals, active, starred, Git coverage, version-labelled, open to-dos, projects by type, top languages and frameworks, status, Git hosts, owners, scan activity, tags, versions, to-do completion, and recent status changes. These figures cover the whole workspace regardless of filters. **Export** writes them as JSON.
 
@@ -54,11 +56,13 @@ Git metadata comes from local configuration and refs only. **Tracking refs do no
 
 ## Local data and interruption recovery
 
-**The scanner does not modify, execute, or upload scanned projects.** Summaries, notes, tags, version labels, status tags and history, to-dos, Markdown scratchpads, standalone ideas, favorites, scan folders, scan history, and the latest inventory are saved to the app's `dashboard.json` (on Windows, usually `%LOCALAPPDATA%\Workspace Tools\Project Analyser\data\dashboard.json`). Earlier versions' data is read and upgraded in place. Project metadata is keyed by project path, so moving or renaming projects does not carry it over.
+**The scanner does not modify, execute, or upload scanned projects.** Display names, summaries, notes, tags, version labels, status tags and history, to-dos, Markdown scratchpads, standalone ideas, favorites, scan folders, scan history, and the latest inventory are saved to the app's `dashboard.json` (on Windows, usually `%LOCALAPPDATA%\Workspace Tools\Project Analyser\data\dashboard.json`). Earlier versions' data is read and upgraded in place. Project metadata is keyed by project path, so moving or renaming projects does not carry it over.
 
-Writes are atomic: a forced stop while saving leaves the previously committed file intact. If a terminal closure stops a terminal-launched app, reopen it: it loads the last saved state and starts a fresh scan. Unsaved Markdown drafts stay in memory when switching views or rescanning, but they and interrupted scans do not resume after the app exits. Markdown previews work offline: raw HTML is shown as text, and links and images are not loaded. On Windows, launching the built binary from Explorer or with `Start-Process` avoids tying it to a foreground `cargo run`.
+Project text fields autosave. Idea and scratchpad drafts are checkpointed without replacing the saved entries; use the editor's **Save** button to publish those changes. A normal window close flushes recent input and waits for pending writes. Writes are atomic: if the app or its terminal is forcibly stopped, reopen it to restore the last completed checkpoint and start a fresh scan. Input typed since that checkpoint may be lost. Markdown previews work offline: raw HTML is shown as text, and links and images are not loaded.
 
-The embedded page can only load its own assets, cannot open other URLs or windows, and runs without WebView storage (`incognito`). Only a typed set of commands reaches Rust.
+Scan completions, cancellations, saves, and statistics exports display an in-app notification. Errors appear in the dashboard so you can review them and retry a local save when offered.
+
+The embedded page can only load its own assets, cannot open other URLs or windows, and uses an incognito WebView. Only a typed set of commands reaches Rust. On Windows, WebView2 still needs a runtime data directory. The app uses `WebView2` beside `dashboard.json` instead of creating `project-analyser.exe.WebView2` beside the executable. After closing old instances, you can delete the old executable-adjacent folder if you no longer need that runtime data; it is not the dashboard database.
 
 ## Development and releases
 
@@ -71,7 +75,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 To measure the scanner alone on a local 500-project fixture, run `cargo test --locked --no-default-features measures_many_project_folders -- --ignored --nocapture`. To log the time until the page asks for data, set `PROJECT_ANALYSER_LOG_STARTUP=1` and launch an already built binary.
 
-On Windows, run `./scripts/validate-windows.ps1 -Detach` to run the checks and release build independently of the terminal. Each run writes `pid.txt`, `stdout.log`, `stderr.log`, and a final `exit-code.txt` under `target/validation/windows-*`. Exit code `0` means all checks passed. If the file is absent, check the PID and logs before starting another run.
+On Windows, run `./scripts/validate-windows.ps1 -Detach` to run the checks and release build independently of the terminal. Each run writes `pid.txt`, `stdout.log`, `stderr.log`, and a final `exit-code.txt` under `target/validation/windows-*`. Use `./scripts/validate-windows.ps1 -Status` from a new terminal to see the latest logs and worker status, or add `-RunName windows-…` for a specific run. Exit code `0` means all checks passed. If the worker stopped without recording an exit code, inspect the logs before retrying.
 
 [Build and release](.github/workflows/build-release.yml) runs **only on manual dispatch**. Branch pushes, tag pushes, and pull requests do not start it.
 
