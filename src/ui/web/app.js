@@ -124,7 +124,7 @@ function renderList(projects) {
       <span class="t3 mono row-version ellipsis" title="${text(project.versions.join(", "))}">${text(project.versions[0])}</span>
     </div>`;
   };
-  const empty = workspace.loading ? "Loading workspace…" : !workspace.folders.length ? "Choose a folder and start a scan to find projects." : workspace.progress ? "Looking for projects…" : "No projects match this view.";
+  const empty = workspace.loading ? "Loading workspace…" : !workspace.folders.length ? "Choose a folder to find projects." : workspace.progress ? "Looking for projects…" : "No projects match this view.";
   setContent($("project-list"), !sorted.length ? `<div class="t3 empty">${empty}</div>` : grouped
     ? groupOrder.filter(key => groups.has(key)).map(key => {
       const items = groups.get(key);

@@ -215,9 +215,27 @@ mod tests {
             r#"{"dependencies":{"react":"19"}}"#,
         )?;
         std::fs::write(roots[1].join("build.gradle.kts"), "plugins { java }")?;
+        let mut library = Library::default();
+        library.set_folders(roots[..1].to_vec());
+        let initial = scan(library.folders(), &[ScanControl::default()], |_| {})?.unwrap();
+        library.record_workspace_scan(std::sync::Arc::new(initial));
+
+        library.set_folders(roots.clone());
+        let cached = state(&library, None, false, Some((0, false)), None, None);
+        assert_eq!(cached["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(cached["progress"]["total"], 2);
+
         let controls = [ScanControl::default(), ScanControl::default()];
-        let report = scan(&roots, &controls, |_| {})?.unwrap();
+        let report = std::sync::Arc::new(scan(library.folders(), &controls, |_| {})?.unwrap());
         assert_eq!(report.projects.len(), 2);
+        library.record_workspace_scan(std::sync::Arc::clone(&report));
+        assert_eq!(
+            state(&library, None, false, None, None, None)["projects"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         assert_eq!(
             report.projects[0].classification(),
             ProjectKind::GradleKotlin

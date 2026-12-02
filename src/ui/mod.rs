@@ -92,9 +92,13 @@ struct Dashboard {
 
 impl Dashboard {
     fn set_folders(&mut self, folders: Vec<PathBuf>, proxy: &EventLoopProxy<Message>) {
-        self.library.scan_pending = !folders.is_empty();
         self.library.set_folders(folders);
-        self.save(proxy);
+        if self.library.folders().is_empty() {
+            self.library.scan_pending = false;
+            self.save(proxy);
+        } else {
+            self.start(proxy);
+        }
     }
 
     fn choose(&mut self, window: &Window, proxy: &EventLoopProxy<Message>) {
@@ -262,8 +266,9 @@ impl Dashboard {
                 Command::Start => {
                     if self.library.folders().is_empty() {
                         self.choose(window, proxy);
+                    } else {
+                        self.start(proxy);
                     }
-                    self.start(proxy);
                 }
                 Command::Cancel => self.cancel(),
                 Command::Export { report } => self.export(window, report),
