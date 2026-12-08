@@ -81,6 +81,10 @@ On Windows, run `./scripts/validate-windows.ps1 -Detach` to run the checks and r
 
 1. Make sure this workflow is on the default branch and a `v`-prefixed tag (for example, `v0.2.0`) already exists on GitHub at the commit you want to release.
 2. Go to **Actions → Build and release → Run workflow** and enter the tag in the required `release_tag` field. From the GitHub CLI, you can also run `gh workflow run build-release.yml -f release_tag=v0.2.0`.
-3. The workflow builds the tagged commit on Windows x86-64, Arch Linux x86-64, and macOS Apple silicon. After all three jobs succeed, it publishes the archives, bundled font licenses within the archives, and `SHA256SUMS`. A rerun can resume a draft without overwriting an already published release.
+3. The workflow checks the tagged dashboard scripts for JavaScript syntax errors and runs Rust tests with and without the GUI feature on Windows x86-64, Arch Linux x86-64, and macOS Apple silicon. The dashboard stays embedded in the binary and does not require Node at runtime. After all three builds succeed, it publishes the archives, bundled font licenses within the archives, and `SHA256SUMS`. A rerun can resume a draft without overwriting an already published release.
+
+The workflow checks the remote tag before checkout. To check it from your terminal, run `git ls-remote --refs origin refs/tags/v0.2.0` with your actual tag name. If the command succeeds but prints nothing, the tag is not on GitHub. If that tag exists locally and points to the intended commit, push it with `git push origin tag v0.2.0` (substituting your tag) before dispatching the workflow.
+
+Closing your local terminal after dispatch does not stop the hosted run. Reopen the workflow in GitHub Actions to check its status.
 
 Embedded fonts: Inter and JetBrains Mono, both under the SIL Open Font License (`src/ui/web/*-OFL.txt`).

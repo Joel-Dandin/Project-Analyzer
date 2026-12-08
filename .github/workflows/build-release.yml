@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Existing release tag (e.g. v0.2.0)'
+        description: 'Existing v-prefixed tag on GitHub (e.g. v0.2.0)'
         required: true
         type: string
 
@@ -20,6 +20,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  GIT_TERMINAL_PROMPT: '0'
+  GH_PROMPT_DISABLED: '1'
 
 jobs:
   resolve_tag:
@@ -28,26 +30,53 @@ jobs:
     timeout-minutes: 5
     outputs:
       commit: ${{ steps.tag.outputs.commit }}
+      tag_oid: ${{ steps.tag.outputs.tag_oid }}
     steps:
-      - name: Validate tag name
+      - name: Resolve release tag on GitHub
+        id: tag
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         shell: bash
         run: |
-          if [[ "$RELEASE_TAG" != v?* ]] || ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+          tag_ref="refs/tags/$RELEASE_TAG"
+          if [[ "$RELEASE_TAG" != v?* ]] || ! git check-ref-format "$tag_ref"; then
             echo '::error::Enter a v-prefixed tag name, such as v0.2.0.'
             exit 1
           fi
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+          remote="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            ls-remote "$remote" "$tag_ref" "${tag_ref}^{}") || {
+            status=$?
+            echo '::error::Could not query tags on GitHub. See the Git error above for access or connectivity details.'
+            exit "$status"
+          }
+          tag_oid=
+          peeled=
+          while IFS=$'\t' read -r oid ref; do
+            case "$ref" in
+              "$tag_ref") tag_oid=$oid ;;
+              "${tag_ref}^{}") peeled=$oid ;;
+            esac
+          done <<< "$refs"
+          if [[ -z "$tag_oid" ]]; then
+            echo '::error::The release tag does not exist on GitHub. Push the intended tag or use an existing tag.'
+            exit 1
+          fi
+          # Save both the build commit and the tag object so publishing can detect a retag.
+          printf 'commit=%s\ntag_oid=%s\n' "${peeled:-$tag_oid}" "$tag_oid" >> "$GITHUB_OUTPUT"
+      - name: Check out the resolved release commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: refs/tags/${{ inputs.release_tag }}
+          ref: ${{ steps.tag.outputs.commit }}
           persist-credentials: false
-      - name: Pin release commit
-        id: tag
+      - name: Check embedded dashboard JavaScript syntax
         shell: bash
         run: |
-          commit=$(git rev-parse --verify 'HEAD^{commit}')
-          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+          for script in src/ui/web/*.js; do
+            echo "Checking $script"
+            node --check "$script"
+          done
 
   windows:
     name: Windows (x86-64 MSVC)
@@ -64,11 +93,14 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
-      - name: Format, test, lint, and build
-        run: ./scripts/validate-windows.ps1
+      - name: Run Windows validation in the foreground
+        run: |
+          # Run the script in a child shell so its exit does not terminate the calling shell.
+          pwsh -NoProfile -NonInteractive -File ./scripts/validate-windows.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Archive Windows binary and font licenses
         run: |
           New-Item -ItemType Directory -Path dist/staging/licenses/fonts -Force | Out-Null
@@ -102,6 +134,7 @@ jobs:
       - name: Test and build
         run: |
           cargo test --locked
+          cargo test --locked --no-default-features
           cargo build --locked --release
       - name: Archive Arch Linux binary and font licenses
         run: |
@@ -132,6 +165,7 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup target add --toolchain stable aarch64-apple-darwin
           cargo +stable test --locked --target aarch64-apple-darwin
+          cargo +stable test --locked --no-default-features --target aarch64-apple-darwin
           cargo +stable build --locked --release --target aarch64-apple-darwin
       - name: Archive macOS binary and font licenses
         shell: bash
@@ -160,24 +194,32 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: refs/tags/${{ inputs.release_tag }}
-          path: release-tag-check
-          persist-credentials: false
+      - name: Verify the remote release tag before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BUILT_TAG_OID: ${{ needs.resolve_tag.outputs.tag_oid }}
+        shell: bash
+        run: |
+          tag_ref="refs/tags/$RELEASE_TAG"
+          remote="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          refs=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            ls-remote --refs "$remote" "$tag_ref") || {
+            status=$?
+            echo '::error::Could not recheck the release tag on GitHub. Nothing was published.'
+            exit "$status"
+          }
+          if ! grep -Fxq -- "$BUILT_TAG_OID"$'\t'"$tag_ref" <<< "$refs"; then
+            echo '::error::The release tag changed or was deleted during the build. Check the tag and dispatch a new run.'
+            exit 1
+          fi
       - name: Checksum archives and publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-          BUILT_COMMIT: ${{ needs.resolve_tag.outputs.commit }}
         shell: bash
         run: |
-          tagged_commit=$(git -C release-tag-check rev-parse --verify 'HEAD^{commit}')
-          if [[ "$tagged_commit" != "$BUILT_COMMIT" ]]; then
-            echo '::error::The release tag moved during the build. Run the workflow again for the current tag.'
-            exit 1
-          fi
           cd dist
           assets=(
             project-analyser-windows-x86_64.zip
