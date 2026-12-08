@@ -149,41 +149,9 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  macos:
-    name: macOS (Apple silicon)
-    needs: resolve_tag
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ needs.resolve_tag.outputs.commit }}
-          persist-credentials: false
-      - name: Compile and test with stable Rust
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add --toolchain stable aarch64-apple-darwin
-          cargo +stable test --locked --target aarch64-apple-darwin
-          cargo +stable test --locked --no-default-features --target aarch64-apple-darwin
-          cargo +stable build --locked --release --target aarch64-apple-darwin
-      - name: Archive macOS binary and font licenses
-        shell: bash
-        run: |
-          mkdir -p dist/staging/licenses/fonts
-          install -m 755 target/aarch64-apple-darwin/release/project-analyser dist/staging/project-analyser
-          install -m 644 src/ui/web/*-OFL.txt dist/staging/licenses/fonts/
-          tar -czf dist/project-analyser-macos-arm64.tar.gz -C dist/staging project-analyser licenses
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: release-macos-arm64
-          path: dist/project-analyser-macos-arm64.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-
   release:
     name: Publish tagged release
-    needs: [resolve_tag, windows, arch, macos]
+    needs: [resolve_tag, windows, arch]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -224,7 +192,6 @@ jobs:
           assets=(
             project-analyser-windows-x86_64.zip
             project-analyser-linux-arch-x86_64.tar.gz
-            project-analyser-macos-arm64.tar.gz
           )
           sha256sum "${assets[@]}" > SHA256SUMS
           case "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' || true)" in

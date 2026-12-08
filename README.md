@@ -29,17 +29,6 @@ cargo build --release --locked
 
 If you already use `rustup`, use its stable toolchain instead of the `rust` package. The folder picker needs a desktop portal backend for your desktop. The release archive targets Arch Linux; it is not a portable binary for arbitrary distributions.
 
-### macOS
-
-Install the Xcode command line tools (`xcode-select --install`). WKWebView is part of the system.
-
-```bash
-cargo build --release --locked
-./target/release/project-analyser
-```
-
-The workflow builds an Apple silicon command-line archive. It is not a signed, notarized, or bundled `.app`.
-
 ## Use the dashboard
 
 1. **Scan folders.** Click **+ Choose folder** (or **Start scan** on first launch) and select one or more folders. A folder inside an already selected folder is covered by its parent. Adding a folder refreshes the inventory across all selected roots automatically. Remove a folder with **×** while no scan is running.
@@ -47,7 +36,7 @@ The workflow builds an Apple silicon command-line archive. It is not a signed, n
 3. **Browse.** The sidebar groups project types under **Web**, **Mobile**, **Build system**, and **Other**. Every project has one primary type; the sidebar, inventory, project details, and statistics use the same labels. Click a type again to clear it.
 4. **Filter.** **Search projects…** matches display and detected names, path, stack, Git host/owner/repository, summary, notes, tags, versions, and status. The **+ Filter** platform and DSL options can match projects with a different primary type. **☆ Starred** shows favorites only. **Search version label…** matches version labels. **Display** groups by type and toggles the details pane.
 5. **Project details.** Use **Open folder** next to the path or **Open in browser** next to the Git repository. Set **Display name** to rename the project in the dashboard only; clear the field to restore the detected name. The details also contain status, stack, tags, versions, summary, notes, to-dos, and status history. The project's Markdown **Scratchpad** is separate from notes and to-dos. Pick **Write**, **Split**, or **Preview**, then click **Save scratchpad**.
-6. **Idea board.** Open **Idea board → + New idea** for an independent project idea. Add a title, Markdown, tags, and a status, then click **Save idea**. Search by title, tags, or the opening snippet, or filter by status. Choose **Promoted** and select an existing scanned project to link the idea; this doesn't create any files or folders. **Ctrl+Enter** (or **⌘+Enter** on macOS) saves in either editor.
+6. **Idea board.** Open **Idea board → + New idea** for an independent project idea. Add a title, Markdown, tags, and a status, then click **Save idea**. Search by title, tags, or the opening snippet, or filter by status. Choose **Promoted** and select an existing scanned project to link the idea; this doesn't create any files or folders. **Ctrl+Enter** saves in either editor.
 7. **Statistics.** Totals, active, starred, Git coverage, version-labelled, open to-dos, projects by type, top languages and frameworks, status, Git hosts, owners, scan activity, tags, versions, to-do completion, and recent status changes. These figures cover the whole workspace regardless of filters. **Export** writes them as JSON.
 
 Classification is heuristic. Android and iOS use native platform evidence; Flutter, React Native, and Expo can appear as **Cross-platform** without that evidence. **Library / SDK**, **CLI tool**, **Data / ML**, and **DevOps / Infra** use signals such as declared package exports or commands, machine-learning dependencies, and Terraform or Helm manifests. Gradle is a build tool, not a mobile signal.
@@ -81,9 +70,9 @@ On Windows, run `./scripts/validate-windows.ps1 -Detach` to run the checks and r
 
 1. Make sure this workflow is on the default branch and a `v`-prefixed tag (for example, `v0.2.0`) already exists on GitHub at the commit you want to release.
 2. Go to **Actions → Build and release → Run workflow** and enter the tag in the required `release_tag` field. From the GitHub CLI, you can also run `gh workflow run build-release.yml -f release_tag=v0.2.0`.
-3. The workflow checks the tagged dashboard scripts for JavaScript syntax errors and runs Rust tests with and without the GUI feature on Windows x86-64, Arch Linux x86-64, and macOS Apple silicon. The dashboard stays embedded in the binary and does not require Node at runtime. After all three builds succeed, it publishes the archives, bundled font licenses within the archives, and `SHA256SUMS`. A rerun can resume a draft without overwriting an already published release.
+3. The workflow checks the tagged dashboard scripts for JavaScript syntax errors and runs Rust tests with and without the GUI feature on Windows x86-64 and Arch Linux x86-64. The dashboard stays embedded in the binary and does not require Node at runtime. After both builds succeed, it publishes the archives, bundled font licenses within the archives, and `SHA256SUMS`. A rerun can resume a draft without overwriting an already published release.
 
-The workflow checks the remote tag before checkout. To check it from your terminal, run `git ls-remote --refs origin refs/tags/v0.2.0` with your actual tag name. If the command succeeds but prints nothing, the tag is not on GitHub. If that tag exists locally and points to the intended commit, push it with `git push origin tag v0.2.0` (substituting your tag) before dispatching the workflow.
+The workflow checks out the commit referenced by the remote tag, not the current default branch. A fix on the default branch does not change an existing tag; create and push a new tag containing the fix before dispatching a new release. To check a tag from your terminal, run `git ls-remote --refs origin refs/tags/v0.2.0` with your actual tag name. If the command succeeds but prints nothing, the tag is not on GitHub. If that tag exists locally and points to the intended commit, push it with `git push origin tag v0.2.0` (substituting your tag) before dispatching the workflow.
 
 Closing your local terminal after dispatch does not stop the hosted run. Reopen the workflow in GitHub Actions to check its status.
 
