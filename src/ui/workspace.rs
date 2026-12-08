@@ -214,12 +214,15 @@ mod tests {
     #[test]
     fn combines_scan_folders_and_cancels_without_publishing_partial_results() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let roots: Vec<_> = ["frontend", "backend"]
-            .map(|name| temp.path().join(name))
-            .to_vec();
-        for root in &roots {
-            std::fs::create_dir(root)?;
-        }
+        // Match the folder picker: scanner results use canonical paths, but temp paths can be aliases.
+        let roots = ["frontend", "backend"]
+            .into_iter()
+            .map(|name| {
+                let root = temp.path().join(name);
+                std::fs::create_dir(&root)?;
+                dunce::canonicalize(root)
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
         std::fs::write(
             roots[0].join("package.json"),
             r#"{"dependencies":{"react":"19"}}"#,
