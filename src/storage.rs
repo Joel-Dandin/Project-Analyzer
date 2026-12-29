@@ -246,8 +246,8 @@ impl Library {
     ) -> bool {
         let key = path_key(project);
         let version: String = version.trim().chars().take(VERSION_LIMIT).collect();
-        let unchanged = self.annotations.get(&key).map_or_else(
-            || description.is_empty() && tags.is_empty() && version.is_empty(),
+        let unchanged = self.annotations.get(&key).map_or(
+            description.is_empty() && tags.is_empty() && version.is_empty(),
             |entry| {
                 entry.description == description && entry.tags == tags && entry.version == version
             },
