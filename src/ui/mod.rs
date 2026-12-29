@@ -483,14 +483,11 @@ fn dashboard_url(url: &str) -> bool {
 pub fn run() -> Result<()> {
     let started = Instant::now();
     let events = EventLoopBuilder::<Message>::with_user_event().build();
-    #[cfg(not(target_os = "macos"))]
     let icon = Some(tao::window::Icon::from_rgba(
         include_bytes!("../../assets/project-analyser-32.rgba").to_vec(),
         32,
         32,
     )?);
-    #[cfg(target_os = "macos")]
-    let icon = None;
     let window = WindowBuilder::new()
         .with_title(concat!("Project Analyzer · v", env!("CARGO_PKG_VERSION")))
         .with_window_icon(icon)
