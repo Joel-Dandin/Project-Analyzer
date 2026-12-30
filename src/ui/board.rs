@@ -33,11 +33,21 @@ pub(super) struct Reply {
     error: Option<String>,
 }
 
+impl Reply {
+    pub fn error(token: u32, message: impl Into<String>) -> Self {
+        Self {
+            token,
+            value: Value::Null,
+            error: Some(message.into()),
+        }
+    }
+}
+
 impl Request {
-    pub fn apply(self, library: &mut Library, editable: bool) -> (Reply, bool) {
-        let (value, error, changed) = match self.operation.apply(library, editable) {
-            Ok((value, changed)) => (value, None, changed),
-            Err(error) => (Value::Null, Some(error.to_string()), false),
+    pub fn apply(self, library: &mut Library, editable: bool) -> (Reply, Option<&'static str>) {
+        let (value, error, notice) = match self.operation.apply(library, editable) {
+            Ok((value, notice)) => (value, None, notice),
+            Err(error) => (Value::Null, Some(error.to_string()), None),
         };
         (
             Reply {
@@ -45,14 +55,14 @@ impl Request {
                 value,
                 error,
             },
-            changed,
+            notice,
         )
     }
 }
 
 impl Operation {
-    fn apply(self, library: &mut Library, editable: bool) -> Result<(Value, bool)> {
-        let mut changed = false;
+    fn apply(self, library: &mut Library, editable: bool) -> Result<(Value, Option<&'static str>)> {
+        let mut notice = None;
         let value = match self {
             Self::ReadScratchpad { id } => {
                 workspace::project(library, &id, |p| json!(library.scratchpad(&p.path)))
@@ -62,9 +72,17 @@ impl Operation {
                 ensure!(editable, "Local data is read-only.");
                 let path = workspace::project(library, &id, |p| p.path.clone())
                     .context("Project is no longer in the current scan.")?;
-                changed = library.set_scratchpad(&path, markdown);
+                let mut changed = library.set_scratchpad(&path, markdown);
                 changed |= library.checkpoint(DraftUpdate::Scratchpad { id, value: None });
-                json!(library.scratchpad(&path))
+                let saved = library.scratchpad(&path);
+                if changed {
+                    notice = Some(if saved.is_empty() {
+                        "Scratchpad cleared."
+                    } else {
+                        "Scratchpad saved."
+                    });
+                }
+                json!(saved)
             }
             Self::ReadIdea { id } => json!(library.idea(id).context("Idea no longer exists.")?),
             Self::SaveIdea { id, draft } => {
@@ -88,26 +106,34 @@ impl Operation {
                 let (id, updated) = library
                     .save_idea(id, draft)
                     .context("Could not save this idea.")?;
-                changed = updated;
+                let mut changed = updated;
                 changed |= library.checkpoint(DraftUpdate::Idea {
                     id: previous,
                     value: None,
                 });
+                if changed {
+                    notice = Some(if previous.is_none() {
+                        "Idea created."
+                    } else {
+                        "Idea saved."
+                    });
+                }
                 json!(library.idea(id))
             }
             Self::RemoveIdea { id } => {
                 ensure!(editable, "Local data is read-only.");
-                changed = library.remove_idea(id);
-                ensure!(changed, "Idea no longer exists.");
+                let removed = library.remove_idea(id);
+                ensure!(removed, "Idea no longer exists.");
                 library.checkpoint(DraftUpdate::Idea {
                     id: Some(id),
                     value: None,
                 });
+                notice = Some("Idea deleted.");
                 Value::Null
             }
             Self::Preview { markdown } => json!(preview(&markdown)),
         };
-        Ok((value, changed))
+        Ok((value, notice))
     }
 }
 
@@ -182,29 +208,47 @@ mod tests {
             .apply(&mut library, false)
             .is_err()
         );
-        assert!(
+        assert_eq!(
             Operation::SaveIdea {
                 id: None,
                 draft: draft.clone()
             }
             .apply(&mut library, true)?
-            .1
+            .1,
+            Some("Idea created.")
         );
-        assert!(
+        assert_eq!(
             Operation::SaveScratchpad {
                 id: id.clone(),
                 markdown: "# Scratchpad".into()
             }
             .apply(&mut library, true)?
-            .1
+            .1,
+            Some("Scratchpad saved.")
         );
         assert_eq!(
-            Operation::ReadScratchpad { id: id.clone() }
-                .apply(&mut library, false)?
-                .0,
-            "# Scratchpad"
+            Operation::SaveScratchpad {
+                id: id.clone(),
+                markdown: "# Scratchpad".into()
+            }
+            .apply(&mut library, true)?
+            .1,
+            None
+        );
+        assert_eq!(
+            Operation::ReadScratchpad { id: id.clone() }.apply(&mut library, false)?,
+            (json!("# Scratchpad"), None)
         );
         let idea_id = library.ideas()[0].id;
+        assert_eq!(
+            Operation::SaveScratchpad {
+                id: id.clone(),
+                markdown: String::new()
+            }
+            .apply(&mut library, true)?
+            .1,
+            Some("Scratchpad cleared.")
+        );
         library.set_folders(vec![]);
         assert!(
             Operation::ReadScratchpad { id }
@@ -212,19 +256,28 @@ mod tests {
                 .is_err()
         );
         draft.title = "Revised".into();
-        assert!(
+        assert_eq!(
             Operation::SaveIdea {
                 id: Some(idea_id),
                 draft: draft.clone()
             }
             .apply(&mut library, true)?
-            .1
+            .1,
+            Some("Idea saved.")
         );
         assert!(
             Operation::SaveIdea { id: None, draft }
                 .apply(&mut library, true)
                 .is_err()
         );
+        assert_eq!(
+            Operation::RemoveIdea { id: idea_id }.apply(&mut library, true)?,
+            (Value::Null, Some("Idea deleted."))
+        );
+        let reply = Reply::error(9, "Dashboard is still loading.");
+        assert_eq!(reply.token, 9);
+        assert_eq!(reply.value, Value::Null);
+        assert_eq!(reply.error.as_deref(), Some("Dashboard is still loading."));
         Ok(())
     }
 }

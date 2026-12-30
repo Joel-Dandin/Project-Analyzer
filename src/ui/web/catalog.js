@@ -82,8 +82,11 @@ function matchesProject(project, {kind, starred, version, query}) {
     remote.name, remote.host, remote.account, remote.repository,
     ...((remote.push_targets ?? []).flatMap(target => [target.host, target.account, target.repository])),
   ]);
-  const haystack = [project.name, project.detected_name, project.path, projectTypeLabel(project.kind), ...project.stack, ...remotes,
-    project.summary, project.notes, ...project.tags, ...project.versions,
+  const haystack = [project.name, project.detected_name, project.path, project.detected_path ?? "",
+    projectTypeLabel(project.kind), project.kind_override ? projectTypeLabel(project.detected_kind) : "",
+    ...project.stack, ...remotes, project.summary, project.notes, ...project.tags, ...project.versions,
+    ...(project.todos ?? []).map(todo => todo.title),
+    ...(project.components ?? []).flatMap(part => [part.path, ...(part.stack ?? []), ...(part.signals ?? [])]),
     ...project.statuses.flatMap(value => [statusLabel(value), value.replaceAll("_", " ")]),
   ].join("\n").toLowerCase();
   return query.split(/\s+/).every(term => haystack.includes(term));

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -35,8 +35,20 @@ pub enum DraftUpdate {
 }
 
 impl Recovery {
+    pub fn draft_count(&self) -> usize {
+        self.scratchpads.len() + self.ideas.len()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.scratchpads.is_empty() && self.ideas.is_empty()
+    }
+
+    pub(super) fn prune_missing_ideas(&mut self, valid_ids: &BTreeSet<u32>) -> bool {
+        let before = self.ideas.len();
+        self.ideas.retain(|key, _| {
+            key == "new" || key.parse::<u32>().is_ok_and(|id| valid_ids.contains(&id))
+        });
+        self.ideas.len() != before
     }
 
     pub(super) fn update(&mut self, draft: DraftUpdate) -> bool {

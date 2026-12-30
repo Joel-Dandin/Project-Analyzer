@@ -83,15 +83,36 @@ fn project_view(project: &Project, library: &Library) -> Value {
     } else {
         display_name
     };
-    let kind = project.classification();
+    let detected_kind = project.classification();
+    let kind_override = annotation
+        .map(|a| a.kind_override.as_str())
+        .unwrap_or_default();
+    let kind = ProjectKind::ALL
+        .iter()
+        .copied()
+        .find(|candidate| candidate.key() == kind_override)
+        .unwrap_or(detected_kind);
+    let detected_path = project.path.to_string_lossy();
+    let custom_path = annotation
+        .map(|a| a.custom_path.as_str())
+        .unwrap_or_default();
+    let effective_path = if custom_path.is_empty() {
+        detected_path.as_ref()
+    } else {
+        custom_path
+    };
+    let edited = !custom_path.is_empty() || !kind_override.is_empty();
     let mobile = matches!(
         kind,
         ProjectKind::Android | ProjectKind::Ios | ProjectKind::AndroidAndIos | ProjectKind::Mobile
     );
     json!({
         "id": path_key(path), "name": name, "detected_name": detected_name,
-        "display_name": display_name, "path": path.to_string_lossy(),
-        "kind": kind.key(), "stack": project.stack,
+        "display_name": display_name,
+        "path": effective_path, "detected_path": detected_path, "custom_path": custom_path,
+        "kind": kind.key(), "detected_kind": detected_kind.key(), "kind_override": kind_override,
+        "edited": edited,
+        "stack": project.stack,
         "android": project.is_android(), "ios": project.is_ios(),
         "groovy": !mobile && project.is_gradle_groovy(),
         "kotlin": !mobile && project.is_gradle_kotlin(),
@@ -204,10 +225,55 @@ mod tests {
         assert_eq!(labels.len(), ProjectKind::ALL.len());
         let cached = &state["projects"][0];
         assert_eq!(cached["kind"], ProjectKind::Backend.key());
+        assert_eq!(cached["detected_kind"], ProjectKind::Backend.key());
+        assert_eq!(cached["kind_override"], "");
+        assert_eq!(cached["path"], "workspace/cached");
+        assert_eq!(cached["detected_path"], "workspace/cached");
+        assert_eq!(cached["custom_path"], "");
+        assert_eq!(cached["edited"], false);
         assert_eq!(cached["groovy"], true);
         assert_eq!(cached["kotlin"], true);
         assert!(catalog.iter().any(|entry| entry["key"] == cached["kind"]
             && entry["label"] == ProjectKind::Backend.label()));
+        Ok(())
+    }
+
+    #[test]
+    fn project_view_exposes_overrides_and_uses_effective_kind_for_mobile_flag() -> Result<()> {
+        let project: Project = serde_json::from_value(json!({
+            "path": "workspace/tool", "roles": ["backend"],
+            "stack": ["Gradle", "Gradle (Kotlin DSL)"],
+            "components": [], "repository": null,
+        }))?;
+        let mut library = Library::default();
+        let root = PathBuf::from("workspace");
+        let project_path = project.path.clone();
+        library.set_folders(vec![root.clone()]);
+        library.record_workspace_scan(std::sync::Arc::new(ScanReport {
+            root,
+            projects: vec![project],
+            visited_directories: 1,
+            skipped_entries: 0,
+            elapsed_ms: 1,
+        }));
+        library.set_project_details(
+            &project_path,
+            "Mobile Tool",
+            "workspace/tool-moved",
+            ProjectKind::Android.key(),
+        )?;
+        let state = state(&library, None, false, None, None, None);
+        let view = &state["projects"][0];
+        assert_eq!(view["name"], "Mobile Tool");
+        assert_eq!(view["path"], "workspace/tool-moved");
+        assert_eq!(view["detected_path"], "workspace/tool");
+        assert_eq!(view["custom_path"], "workspace/tool-moved");
+        assert_eq!(view["kind"], ProjectKind::Android.key());
+        assert_eq!(view["detected_kind"], ProjectKind::Backend.key());
+        assert_eq!(view["kind_override"], ProjectKind::Android.key());
+        assert_eq!(view["edited"], true);
+        assert_eq!(view["groovy"], false);
+        assert_eq!(view["kotlin"], false);
         Ok(())
     }
 

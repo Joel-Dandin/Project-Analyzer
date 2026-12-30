@@ -15,7 +15,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::scanner::ScanReport;
+use crate::scanner::{ProjectKind, ScanReport};
 
 mod drafts;
 mod ideas;
@@ -27,6 +27,7 @@ use ideas::{IdeaBoard, truncate_markdown};
 const SCHEMA_VERSION: u32 = 4;
 pub const VERSION_LIMIT: usize = 64;
 pub const TODO_LIMIT: usize = 240;
+pub const PATH_LIMIT: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +73,10 @@ impl Tag {
 pub struct Annotation {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub display_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub custom_path: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kind_override: String,
     pub description: String,
     pub tags: BTreeSet<Tag>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -284,6 +289,77 @@ impl Library {
         })
     }
 
+    /// Set a dashboard-only path override; empty or matching detected path clears it.
+    pub fn set_custom_path(&mut self, project: &Path, path: &str) -> bool {
+        let custom_path = normalize_custom_path(project, path);
+        self.edit_annotation(project, |entry| {
+            if entry.custom_path == custom_path {
+                return false;
+            }
+            entry.custom_path = custom_path;
+            true
+        })
+    }
+
+    /// Set a dashboard-only project type override; empty clears it.
+    pub fn set_kind_override(&mut self, project: &Path, kind: &str) -> bool {
+        let Some(kind_override) = normalize_kind_override(kind) else {
+            return false;
+        };
+        self.edit_annotation(project, |entry| {
+            if entry.kind_override == kind_override {
+                return false;
+            }
+            entry.kind_override = kind_override;
+            true
+        })
+    }
+
+    /// Clear both custom path and project type overrides.
+    pub fn reset_project_overrides(&mut self, project: &Path) -> bool {
+        self.edit_annotation(project, |entry| {
+            let mut changed = false;
+            if !entry.custom_path.is_empty() {
+                entry.custom_path.clear();
+                changed = true;
+            }
+            if !entry.kind_override.is_empty() {
+                entry.kind_override.clear();
+                changed = true;
+            }
+            changed
+        })
+    }
+
+    /// Atomically update display name, custom path, and project type override.
+    pub fn set_project_details(
+        &mut self,
+        project: &Path,
+        display_name: &str,
+        path: &str,
+        kind: &str,
+    ) -> Result<bool> {
+        let kind_override = normalize_kind_override(kind).context("Unknown project type.")?;
+        let display_name: String = display_name.trim().chars().take(120).collect();
+        let custom_path = normalize_custom_path(project, path);
+        Ok(self.edit_annotation(project, |entry| {
+            let mut changed = false;
+            if entry.display_name != display_name {
+                entry.display_name = display_name;
+                changed = true;
+            }
+            if entry.custom_path != custom_path {
+                entry.custom_path = custom_path;
+                changed = true;
+            }
+            if entry.kind_override != kind_override {
+                entry.kind_override = kind_override;
+                changed = true;
+            }
+            changed
+        }))
+    }
+
     pub fn set_notes(&mut self, project: &Path, notes: String) -> bool {
         self.edit_annotation(project, |entry| {
             if entry.notes == notes {
@@ -460,6 +536,7 @@ impl Library {
     }
 
     pub fn record_workspace_scan(&mut self, report: Arc<ScanReport>) {
+        self.migrate_moved_projects(&report);
         self.scan_pending = false;
         if self.scan_history.len() >= 32 {
             self.scan_history.remove(0);
@@ -473,9 +550,100 @@ impl Library {
         self.record_scan(report);
     }
 
+    fn migrate_moved_projects(&mut self, report: &ScanReport) {
+        if self.annotations.is_empty() {
+            return;
+        }
+        let detected_keys: BTreeSet<String> = report
+            .projects
+            .iter()
+            .map(|project| path_key(&project.path))
+            .collect();
+        let detected_by_path: BTreeMap<String, String> = report
+            .projects
+            .iter()
+            .map(|project| {
+                (
+                    comparable_path(&project.path.to_string_lossy()),
+                    path_key(&project.path),
+                )
+            })
+            .collect();
+        let mut claimed = BTreeSet::new();
+        let migrations: Vec<(String, String)> = self
+            .annotations
+            .iter()
+            .filter_map(|(old_key, entry)| {
+                if entry.custom_path.is_empty() || detected_keys.contains(old_key) {
+                    return None;
+                }
+                let new_key = detected_by_path.get(&comparable_path(&entry.custom_path))?;
+                if self.annotations.contains_key(new_key) || !claimed.insert(new_key.clone()) {
+                    return None;
+                }
+                Some((old_key.clone(), new_key.clone()))
+            })
+            .collect();
+        if migrations.is_empty() {
+            return;
+        }
+        let annotations = Arc::make_mut(&mut self.annotations);
+        for (old_key, new_key) in migrations {
+            let Some(mut entry) = annotations.remove(&old_key) else {
+                continue;
+            };
+            entry.custom_path.clear();
+            if entry != Annotation::default() {
+                annotations.insert(new_key.clone(), entry);
+            }
+            if self.favorites.contains(&old_key) {
+                let favorites = Arc::make_mut(&mut self.favorites);
+                favorites.remove(&old_key);
+                favorites.insert(new_key.clone());
+            }
+            if self.scratchpads.contains_key(&old_key) && !self.scratchpads.contains_key(&new_key) {
+                let scratchpads = Arc::make_mut(&mut self.scratchpads);
+                if let Some(pad) = scratchpads.remove(&old_key) {
+                    scratchpads.insert(new_key, pad);
+                }
+            }
+        }
+    }
+
     pub fn record_scan(&mut self, report: Arc<ScanReport>) {
         self.last_root = Some(report.root.clone());
         self.snapshot = Some(report);
+    }
+}
+
+fn normalize_custom_path(project: &Path, path: &str) -> String {
+    let trimmed: String = path.trim().chars().take(PATH_LIMIT).collect();
+    if trimmed.is_empty() || trimmed == project.to_string_lossy() || trimmed == path_key(project) {
+        String::new()
+    } else {
+        trimmed
+    }
+}
+
+fn normalize_kind_override(kind: &str) -> Option<String> {
+    let trimmed = kind.trim();
+    if trimmed.is_empty() {
+        Some(String::new())
+    } else if ProjectKind::ALL.iter().any(|entry| entry.key() == trimmed) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn comparable_path(raw: &str) -> String {
+    #[cfg(windows)]
+    {
+        raw.replace('/', "\\").to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        raw.to_owned()
     }
 }
 
@@ -539,6 +707,10 @@ impl Store {
         // Serde supplies defaults for newly added fields;
         // existing tags are not dated or assigned a made-up history entry.
         data.schema_version = SCHEMA_VERSION;
+        if !data.recovery.is_empty() {
+            let valid_ids: BTreeSet<u32> = data.ideas().iter().map(|idea| idea.id).collect();
+            Arc::make_mut(&mut data.recovery).prune_missing_ideas(&valid_ids);
+        }
         Ok(data)
     }
 
@@ -939,6 +1111,230 @@ mod tests {
             assert!(store.load().is_err());
             assert_eq!(fs::read_to_string(store.path())?, content);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn project_overrides_round_trip_validate_and_reset() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store {
+            path: dir.path().join("dashboard.json"),
+        };
+        let project = dir.path().join("app");
+        let moved = dir.path().join("app-renamed");
+        let mut library = Library::default();
+
+        // Setting path equal to detected path is a no-op / clears override.
+        assert!(!library.set_custom_path(&project, &project.to_string_lossy()));
+        assert!(library.annotation(&project).is_none());
+
+        // Reject invalid kind override.
+        assert!(!library.set_kind_override(&project, "not_a_real_kind"));
+        assert!(
+            library
+                .set_project_details(
+                    &project,
+                    "My App",
+                    &moved.to_string_lossy(),
+                    "not_a_real_kind"
+                )
+                .is_err()
+        );
+        assert!(library.annotation(&project).is_none());
+
+        // Truncate overly long custom paths.
+        let long_path = "a".repeat(PATH_LIMIT + 50);
+        assert!(library.set_custom_path(&project, &format!("  {long_path}  ")));
+        assert_eq!(
+            library
+                .annotation(&project)
+                .unwrap()
+                .custom_path
+                .chars()
+                .count(),
+            PATH_LIMIT
+        );
+
+        // Atomic update sets display name, custom path, and kind override.
+        assert!(library.set_project_details(
+            &project,
+            "  Custom App  ",
+            &format!("  {}  ", moved.to_string_lossy()),
+            ProjectKind::Backend.key(),
+        )?);
+        assert!(!library.set_project_details(
+            &project,
+            "Custom App",
+            &moved.to_string_lossy(),
+            ProjectKind::Backend.key(),
+        )?);
+
+        store.save(&library)?;
+        let mut loaded = store.load()?;
+        let entry = loaded.annotation(&project).unwrap();
+        assert_eq!(entry.display_name, "Custom App");
+        assert_eq!(entry.custom_path, moved.to_string_lossy());
+        assert_eq!(entry.kind_override, ProjectKind::Backend.key());
+
+        // Reset clears only path and kind overrides, keeping display name.
+        assert!(loaded.reset_project_overrides(&project));
+        assert!(!loaded.reset_project_overrides(&project));
+        let entry = loaded.annotation(&project).unwrap();
+        assert_eq!(entry.display_name, "Custom App");
+        assert!(entry.custom_path.is_empty());
+        assert!(entry.kind_override.is_empty());
+
+        // Clearing remaining field removes annotation.
+        assert!(loaded.set_display_name(&project, ""));
+        assert!(loaded.annotation(&project).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn rescan_keeps_override_for_existing_project_and_migrates_moved_project() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("workspace");
+        let existing = root.join("existing");
+        let existing_target = root.join("existing-alias");
+        let old_path = root.join("old-name");
+        let new_path = root.join("new-name");
+        let dup_old_a = root.join("dup-a");
+        let dup_old_b = root.join("dup-b");
+        let dup_target = root.join("dup-target");
+        let only_path = root.join("only-path-old");
+        let only_path_new = root.join("only-path-new");
+
+        let make_project = |path: PathBuf| -> crate::scanner::Project {
+            serde_json::from_value(serde_json::json!({
+                "path": path,
+                "roles": ["backend"],
+                "stack": [],
+                "components": [],
+                "repository": null,
+            }))
+            .unwrap()
+        };
+
+        let mut library = Library::default();
+        library.set_folders(vec![root.clone()]);
+
+        // Existing project still detected: override MUST stay attached.
+        assert!(library.set_custom_path(&existing, &existing_target.to_string_lossy()));
+        assert!(library.set_kind_override(&existing, ProjectKind::Cli.key()));
+
+        // Moved project no longer detected: migrate annotation (clearing custom_path), favorite, scratchpad.
+        assert!(library.set_custom_path(&old_path, &new_path.to_string_lossy()));
+        assert!(library.set_kind_override(&old_path, ProjectKind::Frontend.key()));
+        assert!(library.set_display_name(&old_path, "Renamed Project"));
+        assert!(library.set_notes(&old_path, "Important notes".into()));
+        assert!(library.set_custom_tag(&old_path, "core", true));
+        assert!(library.add_todo(&old_path, "Verify migration"));
+        assert!(library.set_favorite(&old_path, true));
+        assert!(library.set_scratchpad(&old_path, "# Draft".into()));
+
+        // Moved project with only custom_path: clears cleanly without leaving empty annotation.
+        assert!(library.set_custom_path(&only_path, &only_path_new.to_string_lossy()));
+
+        // Two old entries claiming the same new path: only first migrates.
+        assert!(library.set_custom_path(&dup_old_a, &dup_target.to_string_lossy()));
+        assert!(library.set_display_name(&dup_old_a, "Winner"));
+        assert!(library.set_custom_path(&dup_old_b, &dup_target.to_string_lossy()));
+        assert!(library.set_display_name(&dup_old_b, "Loser"));
+
+        let report = Arc::new(ScanReport {
+            root,
+            projects: vec![
+                make_project(existing.clone()),
+                make_project(new_path.clone()),
+                make_project(dup_target.clone()),
+                make_project(only_path_new.clone()),
+            ],
+            visited_directories: 1,
+            skipped_entries: 0,
+            elapsed_ms: 5,
+        });
+        library.record_workspace_scan(report);
+
+        // Existing project retains both overrides.
+        let existing_entry = library.annotation(&existing).unwrap();
+        assert_eq!(
+            existing_entry.custom_path,
+            existing_target.to_string_lossy()
+        );
+        assert_eq!(existing_entry.kind_override, ProjectKind::Cli.key());
+
+        // Moved project migrated cleanly.
+        assert!(library.annotation(&old_path).is_none());
+        let migrated = library.annotation(&new_path).unwrap();
+        assert!(migrated.custom_path.is_empty());
+        assert_eq!(migrated.kind_override, ProjectKind::Frontend.key());
+        assert_eq!(migrated.display_name, "Renamed Project");
+        assert_eq!(migrated.notes, "Important notes");
+        assert!(migrated.custom_tags.contains("core"));
+        assert_eq!(migrated.todos().len(), 1);
+        assert!(!library.is_favorite(&old_path));
+        assert!(library.is_favorite(&new_path));
+        assert_eq!(library.scratchpad(&old_path), "");
+        assert_eq!(library.scratchpad(&new_path), "# Draft");
+
+        // Only-path entry dropped cleanly rather than leaving an empty annotation.
+        assert!(library.annotation(&only_path).is_none());
+        assert!(library.annotation(&only_path_new).is_none());
+
+        // Duplicate claimant: first migrated, second left intact.
+        assert_eq!(
+            library.annotation(&dup_target).unwrap().display_name,
+            "Winner"
+        );
+        assert_eq!(
+            library.annotation(&dup_old_b).unwrap().display_name,
+            "Loser"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn load_prunes_stale_recovery_idea_ids_without_rewriting_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store {
+            path: dir.path().join("dashboard.json"),
+        };
+        let raw = serde_json::json!({
+            "schema_version": 4,
+            "ideas": {
+                "next_id": 5,
+                "entries": [{
+                    "id": 2,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "title": "Keep me",
+                    "markdown": "",
+                    "status": "raw",
+                    "tags": [],
+                    "project_id": null
+                }]
+            },
+            "recovery": {
+                "scratchpads": { "/p": "draft" },
+                "ideas": {
+                    "new": { "title": "New", "markdown": "", "status": "raw", "tags_text": "", "project_id": null },
+                    "2": { "title": "Valid", "markdown": "", "status": "raw", "tags_text": "", "project_id": null },
+                    "99": { "title": "Stale", "markdown": "", "status": "raw", "tags_text": "", "project_id": null }
+                }
+            }
+        });
+        let raw_text = serde_json::to_string_pretty(&raw)?;
+        fs::write(store.path(), &raw_text)?;
+
+        let library = store.load()?;
+        let recovery = serde_json::to_value(library.recovery())?;
+        let ideas_map = recovery["ideas"].as_object().unwrap();
+        assert!(ideas_map.contains_key("new"));
+        assert!(ideas_map.contains_key("2"));
+        assert!(!ideas_map.contains_key("99"));
+        assert_eq!(library.recovery().draft_count(), 3);
+        // Must not rewrite the file on load.
+        assert_eq!(fs::read_to_string(store.path())?, raw_text);
         Ok(())
     }
 }

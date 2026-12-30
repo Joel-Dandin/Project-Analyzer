@@ -24,10 +24,19 @@ pub(super) enum Target {
 impl Action {
     pub fn resolve(self, library: &Library, id: &str) -> Result<Target> {
         workspace::project(library, id, |project| match self {
-            Self::Folder => Ok(Target::Folder {
-                path: project.path.clone(),
-                roots: library.folders().to_vec(),
-            }),
+            Self::Folder => {
+                let path = library
+                    .annotation(&project.path)
+                    .filter(|annotation| !annotation.custom_path.is_empty())
+                    .map_or_else(
+                        || project.path.clone(),
+                        |annotation| PathBuf::from(&annotation.custom_path),
+                    );
+                Ok(Target::Folder {
+                    path,
+                    roots: library.folders().to_vec(),
+                })
+            }
             Self::Repository => {
                 let remotes = &project
                     .repository
@@ -176,6 +185,45 @@ mod tests {
         assert!(folder_path(outer.path(), &roots).is_err());
         assert!(folder_path(&root.join("missing"), &roots).is_err());
         assert!(folder_path(&root.join("build.gradle"), &roots).is_err());
+
+        // Custom path override inside roots resolves to the edited directory.
+        let moved = root.join("subproject");
+        fs::create_dir(&moved)?;
+        let moved = dunce::canonicalize(moved)?;
+        library.set_custom_path(&root, &moved.to_string_lossy());
+        let Target::Folder {
+            path: override_path,
+            roots: override_roots,
+        } = Action::Folder.resolve(&library, &id)?
+        else {
+            panic!("not a folder");
+        };
+        assert_eq!(folder_path(&override_path, &override_roots)?, moved);
+
+        // Custom path outside scan roots is rejected by folder_path.
+        let escaped = outer.path().join("outside-dir");
+        fs::create_dir(&escaped)?;
+        library.set_custom_path(&root, &escaped.to_string_lossy());
+        let Target::Folder {
+            path: bad_path,
+            roots: bad_roots,
+        } = Action::Folder.resolve(&library, &id)?
+        else {
+            panic!("not a folder");
+        };
+        assert!(folder_path(&bad_path, &bad_roots).is_err());
+
+        // Missing custom path is rejected with a clear error.
+        library.set_custom_path(&root, &root.join("does-not-exist").to_string_lossy());
+        let Target::Folder {
+            path: missing_path,
+            roots: missing_roots,
+        } = Action::Folder.resolve(&library, &id)?
+        else {
+            panic!("not a folder");
+        };
+        assert!(folder_path(&missing_path, &missing_roots).is_err());
+
         library.set_folders(vec![]);
         assert!(Action::Folder.resolve(&library, &id).is_err());
         Ok(())

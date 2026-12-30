@@ -13,6 +13,9 @@ const ideaBoards = (() => {
       const first = recoveredIdeas.has(newIdea) ? newIdea : recoveredIdeas.keys().next().value;
       if (first != null) selectedIdea = first === newIdea ? newIdea : Number(first);
     }
+    if (typeof workspace !== "undefined" && workspace && !workspace.loading && typeof render === "function") {
+      render();
+    }
   };
   const checkpointKey = (kind, id) => JSON.stringify([kind, id]);
   function checkpoint(kind, id, value) {
@@ -112,36 +115,56 @@ const ideaBoards = (() => {
   }
 
   const alteredScratch = draft => draft.markdown !== draft.saved;
-  const saveStatus = (draft, dirty) => draft.error || (draft.loading ? "Loading…" : draft.pending ? "Saving…"
+  const saveStatus = (draft, dirty, cpKey) => draft.error || (draft.loading ? "Loading…" : draft.pending ? "Saving…"
     : workspace.storage_error && workspace.editable ? "Save failed · use Retry save"
-    : dirty ? "Draft · not published"
+    : dirty ? (hasPendingCheckpoint(cpKey) ? "Auto-saving draft…"
+      : draft.recovered ? "Recovered draft · not published"
+      : "Draft · not published")
     : workspace.saving ? "Saving…" : "Saved locally");
 
   function scratchControls() {
     if (!scratch) return;
     const dirty = alteredScratch(scratch);
     $("scratch-save").disabled = !workspace.editable || scratch.loading || scratch.unavailable || scratch.pending || !dirty;
-    $("scratch-state").textContent = saveStatus(scratch, dirty);
+    $("scratch-state").textContent = saveStatus(scratch, dirty, checkpointKey("scratchpad", scratch.id));
   }
 
   function showScratchpad(project) {
     if (scratch?.id !== project?.id) {
-      if (scratch && !alteredScratch(scratch) && !scratch.pending) scratchDrafts.delete(scratch.id);
+      if (scratch && !alteredScratch(scratch) && !scratch.pending && !(scratch.hasRecovery && scratch.unavailable)) {
+        scratchDrafts.delete(scratch.id);
+      }
       scratch = null;
       if (project) {
         let draft = scratchDrafts.get(project.id);
         if (!draft) {
           const recovered = recoveredScratch.get(project.id);
-          recoveredScratch.delete(project.id);
-          draft = {id: project.id, markdown: recovered ?? "", saved: "", loading: project.has_scratchpad};
+          const hasRecovery = recovered !== undefined;
+          draft = {id: project.id, markdown: recovered ?? "", saved: "", loading: project.has_scratchpad,
+            hasRecovery, recovered: hasRecovery};
           scratchDrafts.set(project.id, draft);
           if (draft.loading) request("read_scratchpad", {id: draft.id}).then(value => {
+            recoveredScratch.delete(project.id);
             draft.saved = value;
-            draft.markdown = recovered ?? value;
-          }).catch(error => { draft.error = error; draft.unavailable = true; }).finally(() => {
+            if (hasRecovery) {
+              draft.markdown = recovered;
+              draft.recovered = draft.markdown !== value;
+              draft.hasRecovery = draft.recovered;
+            } else {
+              draft.markdown = value;
+            }
+          }).catch(error => {
+            draft.error = error;
+            draft.unavailable = true;
+            showToast(`Failed to load scratchpad: ${error}`, "error");
+          }).finally(() => {
             draft.loading = false;
             if (scratch === draft) showScratchpad(project);
+            if (typeof renderSidebar === "function") renderSidebar();
           });
+          else if (hasRecovery) {
+            recoveredScratch.delete(project.id);
+          }
         }
         scratch = draft;
       }
@@ -161,14 +184,23 @@ const ideaBoards = (() => {
     scratchControls();
     try {
       draft.saved = await request("save_scratchpad", {id: draft.id, markdown});
-      if (draft.markdown === markdown) draft.markdown = draft.saved;
-    } catch (error) { draft.error = error; }
+      if (draft.markdown === markdown) {
+        draft.markdown = draft.saved;
+        draft.recovered = false;
+        draft.hasRecovery = false;
+        recoveredScratch.delete(draft.id);
+      }
+    } catch (error) {
+      draft.error = error;
+      showToast(`Failed to save scratchpad: ${error}`, "error");
+    }
     finally {
       draft.pending = false;
       if (scratch === draft) {
         scratchEditor.bind(draft, workspace.editable);
         scratchControls();
-      } else if (!alteredScratch(draft)) scratchDrafts.delete(draft.id);
+      } else if (!alteredScratch(draft) && !(draft.hasRecovery && draft.unavailable)) scratchDrafts.delete(draft.id);
+      if (page === "projects") renderList(filtered(workspace.projects));
     }
   }
 
@@ -184,32 +216,104 @@ const ideaBoards = (() => {
       status: draft.status, project_id: draft.project_id, tags_text: draft.tagsText} : null);
   }
   function forgetClean(draft) {
-    if (draft && !dirtyIdea(draft) && !draft.pending && !draft.loading) ideaDrafts.delete(draft.key);
+    if (draft && !dirtyIdea(draft) && !draft.pending && !draft.loading && !(draft.hasRecovery && !draft.loaded)) {
+      ideaDrafts.delete(draft.key);
+    }
   }
   function loadDraft(key) {
     if (ideaDrafts.has(key)) return ideaDrafts.get(key);
     const blank = makeDraft();
-    const draft = {key, ...blank, saved: blank, tagsText: "", loaded: key === newIdea};
     const recovered = recoveredIdeas.get(String(key));
-    recoveredIdeas.delete(String(key));
+    const hasRecovery = Boolean(recovered);
+    const draft = {key, ...blank, saved: blank, tagsText: "", loaded: key === newIdea, hasRecovery, recovered: hasRecovery};
     const restore = () => {
-      if (recovered) Object.assign(draft, recovered, {tagsText: recovered.tags_text});
+      if (!recovered) return;
+      draft.title = recovered.title ?? "";
+      draft.markdown = recovered.markdown ?? "";
+      draft.status = recovered.status ?? "raw";
+      draft.project_id = recovered.project_id ?? null;
+      draft.tagsText = recovered.tags_text ?? "";
+      draft.recovered = true;
+      draft.hasRecovery = true;
     };
     ideaDrafts.set(key, draft);
-    if (draft.loaded) restore();
+    if (draft.loaded) {
+      restore();
+      if (hasRecovery) recoveredIdeas.delete(String(key));
+    }
     if (!draft.loaded) {
       draft.loading = true;
       request("read_idea", {id: key}).then(idea => {
+        recoveredIdeas.delete(String(key));
         const saved = fieldsOf(idea);
         Object.assign(draft, saved, {saved, loaded: true, tagsText: tagText(saved.tags)});
-        restore();
-      }).catch(error => { draft.error = error; }).finally(() => {
+        if (hasRecovery) {
+          restore();
+          draft.recovered = dirtyIdea(draft);
+          draft.hasRecovery = draft.recovered;
+        }
+      }).catch(error => {
+        draft.error = error;
+        showToast(`Failed to load idea: ${error}`, "error");
+      }).finally(() => {
         draft.loading = false;
         if (draft === activeIdea && page === "ideas") renderIdeaEditor(true);
         else if (draft !== activeIdea) forgetClean(draft);
+        if (typeof renderSidebar === "function") renderSidebar();
       });
     }
     return draft;
+  }
+
+  function hasIdeaDraft(id) {
+    const key = id === newIdea ? newIdea : Number(id);
+    if (recoveredIdeas.has(String(key))) return true;
+    const draft = ideaDrafts.get(key);
+    return Boolean(draft && (dirtyIdea(draft) || (draft.hasRecovery && !draft.loaded)));
+  }
+
+  function hasNewIdeaDraft() {
+    return hasIdeaDraft(newIdea);
+  }
+
+  function hasScratchDraft(id) {
+    if (recoveredScratch.has(id)) return true;
+    const draft = scratchDrafts.get(id);
+    return Boolean(draft && (alteredScratch(draft) || (draft.hasRecovery && draft.unavailable)));
+  }
+
+  function ideaDraftCount() {
+    const keys = new Set();
+    for (const key of recoveredIdeas.keys()) keys.add(String(key));
+    for (const [key, draft] of ideaDrafts) {
+      if (dirtyIdea(draft) || (draft.hasRecovery && !draft.loaded)) keys.add(String(key));
+    }
+    return keys.size;
+  }
+
+  function showRecoveredDrafts() {
+    page = "ideas";
+    if (hasNewIdeaDraft()) {
+      selectedIdea = newIdea;
+    } else {
+      const firstRecovered = recoveredIdeas.keys().next().value;
+      if (firstRecovered != null) {
+        selectedIdea = firstRecovered === newIdea ? newIdea : Number(firstRecovered);
+      } else {
+        for (const [key, draft] of ideaDrafts) {
+          if (dirtyIdea(draft) || (draft.hasRecovery && !draft.loaded)) {
+            selectedIdea = key;
+            break;
+          }
+        }
+      }
+    }
+    render();
+  }
+
+  function newDraftPreview() {
+    const draft = ideaDrafts.get(newIdea) ?? recoveredIdeas.get(newIdea);
+    return draft?.title?.trim() || draft?.markdown?.trim() || "Click to continue editing";
   }
 
   function renderIdeas() {
@@ -234,16 +338,24 @@ const ideaBoards = (() => {
     }
     matching.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
     // Filtering hides list entries, not an editor with changes in progress.
-    if (selectedIdea !== newIdea && !ideas.some(idea => idea.id === selectedIdea)) selectedIdea = matching[0]?.id ?? null;
+    if (selectedIdea !== newIdea && !ideas.some(idea => idea.id === selectedIdea)
+      && !(workspace.loading && selectedIdea != null && recoveredIdeas.has(String(selectedIdea)))) {
+      selectedIdea = matching[0]?.id ?? null;
+    }
     const previous = activeIdea;
     activeIdea = selectedIdea == null ? null : loadDraft(selectedIdea);
     if (previous !== activeIdea) { forgetClean(previous); confirmDelete = false; }
     setContent($("idea-filters"), [["", "All", ideas.length], ...Object.entries(statuses).map(([key, label]) => [key, label, counts[key]])]
       .map(([key, label, count]) => `<button class="btn" data-idea-filter="${key}" data-focus="ideas:${key}" aria-pressed="${ideaFilter === key}">${label} <span class="t3">${count}</span></button>`).join(""));
-    setContent($("idea-results"), matching.map(idea => `<button class="idea-row" data-idea="${idea.id}" data-focus="idea:${idea.id}"${idea.id === selectedIdea ? ' aria-current="true"' : ""}>
+    const newDraftRow = hasNewIdeaDraft() && selectedIdea !== newIdea
+      ? `<button class="idea-row idea-row-draft" data-idea="${newIdea}" data-focus="idea:${newIdea}">
+        <b class="ellipsis">Unsaved new idea draft</b><span class="t3 ellipsis">${text(newDraftPreview())}</span>
+        <span class="row idea-chips"><span class="ch chip-draft">Draft</span></span></button>`
+      : "";
+    setContent($("idea-results"), newDraftRow + (matching.map(idea => `<button class="idea-row" data-idea="${idea.id}" data-focus="idea:${idea.id}"${idea.id === selectedIdea ? ' aria-current="true"' : ""}>
       <b class="ellipsis">${text(idea.title)}</b><span class="t3 ellipsis">${text(idea.excerpt || "No Markdown yet")}</span>
-      <span class="row idea-chips">${chips([statuses[idea.status], ...idea.tags.slice(0, 3)])}</span></button>`).join("")
-      || `<div class="empty t3">${workspace.loading ? "Loading ideas…" : ideas.length ? "No ideas match these filters." : "No ideas yet. Create one to start writing."}</div>`);
+      <span class="row idea-chips">${hasIdeaDraft(idea.id) ? '<span class="ch chip-draft">Draft</span>' : ""}${chips([statuses[idea.status], ...idea.tags.slice(0, 3)])}</span></button>`).join("")
+      || (newDraftRow ? "" : `<div class="empty t3">${workspace.loading ? "Loading ideas…" : ideas.length ? "No ideas match these filters." : "No ideas yet. Create one to start writing."}</div>`)));
     renderIdeaEditor(previous !== activeIdea);
   }
 
@@ -296,7 +408,13 @@ const ideaBoards = (() => {
     $("idea-delete").textContent = confirmDelete ? "Confirm delete" : "Delete";
     $("idea-delete").disabled = draft.pending;
     $("idea-state").textContent = draft.status === "promoted" && !draft.project_id && !draft.pending
-      ? "Choose a scanned project to promote this idea." : draft.key === newIdea && !dirty ? "New draft" : saveStatus(draft, dirty);
+      ? "Choose a scanned project to promote this idea." : draft.key === newIdea && !dirty ? "New draft"
+      : saveStatus(draft, dirty, checkpointKey("idea", ideaDraftId(draft.key)));
+  }
+
+  function refreshDraftStates() {
+    if (scratch) scratchControls();
+    if (activeIdea?.loaded) ideaControls();
   }
 
   async function saveIdea() {
@@ -316,6 +434,7 @@ const ideaBoards = (() => {
         && ["title", "markdown", "status", "project_id"].every(field => draft[field] === fields[field]);
       if (draft.key === newIdea) {
         ideaDrafts.delete(newIdea);
+        recoveredIdeas.delete(newIdea);
         if (selectedIdea === newIdea) {
           selectedIdea = idea.id;
           ideaFilter = "";
@@ -325,10 +444,19 @@ const ideaBoards = (() => {
         ideaDrafts.set(idea.id, draft);
       }
       draft.saved = saved;
-      if (unchanged) Object.assign(draft, saved, {tagsText: tagText(saved.tags)});
-    } catch (error) { draft.error = error; }
+      if (unchanged) {
+        Object.assign(draft, saved, {tagsText: tagText(saved.tags)});
+        draft.recovered = false;
+        draft.hasRecovery = false;
+        recoveredIdeas.delete(String(draft.key));
+      }
+    } catch (error) {
+      draft.error = error;
+      showToast(`Failed to save idea: ${error}`, "error");
+    }
     finally {
       draft.pending = false;
+      if (typeof renderSidebar === "function") renderSidebar();
       if (page === "ideas") { renderIdeas(); if (draft === activeIdea) renderIdeaEditor(true); }
       if (draft !== activeIdea) forgetClean(draft);
     }
@@ -345,30 +473,42 @@ const ideaBoards = (() => {
     try {
       await request("remove_idea", {id: draft.key});
       ideaDrafts.delete(draft.key);
-    } catch (error) { draft.error = error; }
+      recoveredIdeas.delete(String(draft.key));
+    } catch (error) {
+      draft.error = error;
+      showToast(`Failed to delete idea: ${error}`, "error");
+    }
     finally {
       draft.pending = false;
+      if (typeof renderSidebar === "function") renderSidebar();
       if (page === "ideas") renderIdeas();
     }
   }
 
   function init() {
     scratchEditor = markdownEditor($("scratch-markdown"), "Project scratchpad, Markdown", draft => {
-      draft.error = ""; scratchControls();
+      draft.error = "";
       checkpoint("scratchpad", draft.id, alteredScratch(draft) ? draft.markdown : null);
+      scratchControls();
     });
     ideaEditor = markdownEditor($("idea-markdown"), "Idea body, Markdown", draft => {
-      draft.error = ""; confirmDelete = false; ideaControls();
+      draft.error = ""; confirmDelete = false;
       checkpointIdea(draft);
+      ideaControls();
     });
     $("scratch-save").addEventListener("click", saveScratchpad);
     $("scratchpad").addEventListener("keydown", event => {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); saveScratchpad(); }
     });
     $("idea-search").addEventListener("input", renderIdeas);
+    $("idea-search").addEventListener("search", renderIdeas);
     $("idea-results").addEventListener("click", ({target}) => {
       const button = target.closest("[data-idea]");
-      if (button) { selectedIdea = Number(button.dataset.idea); renderIdeas(); }
+      if (button) {
+        const id = button.dataset.idea;
+        selectedIdea = id === newIdea ? newIdea : Number(id);
+        renderIdeas();
+      }
     });
     $("idea-filters").addEventListener("click", ({target}) => {
       const button = target.closest("[data-idea-filter]");
@@ -387,23 +527,28 @@ const ideaBoards = (() => {
         confirmDelete = false;
         if (field === "status" && target.value !== "promoted") activeIdea.project_id = null;
         if (field === "status" || field === "project_id") renderLink();
-        ideaControls();
         checkpointIdea(activeIdea);
+        ideaControls();
       });
     }
     $("idea-discard").addEventListener("click", () => {
       const {key, saved} = activeIdea;
       checkpoint("idea", ideaDraftId(key), null);
       flushCheckpoints(checkpointKey("idea", ideaDraftId(key)));
+      recoveredIdeas.delete(String(key));
       if (key === newIdea) {
         ideaDrafts.delete(newIdea);
         selectedIdea = activeIdea = null;
+        renderSidebar();
         renderIdeas();
       } else {
-        Object.assign(activeIdea, saved, {tagsText: tagText(saved.tags), error: ""});
+        Object.assign(activeIdea, saved, {tagsText: tagText(saved.tags), error: "", recovered: false, hasRecovery: false});
         confirmDelete = false;
+        renderSidebar();
         renderIdeaEditor(true);
+        renderIdeas();
       }
+      showToast("Draft discarded.", "info");
     });
     $("idea-delete").addEventListener("click", removeIdea);
     $("idea-view-project").addEventListener("click", () => openLinkedProject(activeIdea.project_id));
@@ -414,5 +559,8 @@ const ideaBoards = (() => {
     renderIdeas();
     $("idea-title").focus();
   }
-  return {init, render: renderIdeas, createIdea, showScratchpad};
+  return {
+    init, render: renderIdeas, createIdea, showScratchpad, refreshDraftStates,
+    ideaDraftCount, hasIdeaDraft, hasScratchDraft, hasNewIdeaDraft, showRecoveredDrafts,
+  };
 })();

@@ -58,6 +58,7 @@
       <div class="notice row" id="notice" hidden>
         <span id="notice-text" role="status"></span>
         <button class="btn" id="retry" data-action="retry_save" hidden>Retry save</button>
+        <button class="x notice-dismiss" id="notice-dismiss" type="button" data-action="dismiss-notice" aria-label="Dismiss notice">×</button>
       </div>
       <div class="project-view" id="project-view">
         <section class="project-list" id="project-list" aria-label="Project results"></section>
@@ -69,7 +70,34 @@
               <div class="mono t3 detail-path spacer" id="detail-path"></div>
               <button class="btn compact open-project" id="open-folder" type="button" data-action="open-folder">Open folder</button>
             </div>
+            <form class="card project-edit-form" id="project-edit-form" hidden>
+              <div class="row project-edit-head">
+                <b>Edit project</b>
+                <span class="t3">Changes stay after rescans.</span>
+              </div>
+              <label class="edit-field">Display name
+                <input class="in" id="edit-display-name" maxlength="120" autocomplete="off">
+              </label>
+              <label class="edit-field">Project path
+                <input class="in mono" id="edit-path" maxlength="4096" autocomplete="off" spellcheck="false">
+                <span class="t3 mono name-hint" id="edit-path-hint" hidden></span>
+              </label>
+              <label class="edit-field">Project type
+                <select class="in" id="edit-kind"></select>
+              </label>
+              <div class="row project-edit-actions">
+                <button class="btn" id="edit-reset" type="button" data-action="reset-project-overrides">Reset to detected</button>
+                <span class="spacer"></span>
+                <button class="btn" id="edit-cancel" type="button" data-action="cancel-edit-project">Cancel</button>
+                <button class="btn pri" id="edit-save" type="submit">Save changes</button>
+              </div>
+            </form>
             <h3 class="lb">Properties</h3>
+            <div class="pr">
+              <span>Type</span>
+              <div class="row type-value" id="type-value"></div>
+              <button class="btn compact" id="change-kind" data-action="popover" data-menu="kind" aria-haspopup="dialog" aria-expanded="false">Change</button>
+            </div>
             <div class="pr">
               <span>Status</span>
               <div class="row status-value" id="status-value"></div>
@@ -128,7 +156,7 @@
                 <option value="raw">Raw</option><option value="exploring">Exploring</option>
                 <option value="parked">Parked</option><option value="promoted">Promoted</option>
               </select></label>
-              <label class="idea-field">Tags<input class="in" id="idea-tags" placeholder="Comma-separated tags" maxlength="1600"></label>
+              <label class="idea-field">Tags<input class="in" id="idea-tags" placeholder="Comma-separated tags" maxlength="2048"></label>
             </div>
             <div id="idea-linked" hidden>
               <label class="idea-field" for="idea-project">Linked project</label>
@@ -148,6 +176,6 @@
     </main>
   </div>
   <div class="popover" id="popover" role="dialog" hidden></div>
-  <div class="toast" id="toast" role="status" aria-atomic="true"></div>
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 </body>
 </html>

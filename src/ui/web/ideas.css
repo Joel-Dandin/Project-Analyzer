@@ -8,6 +8,8 @@
 .idea-results { flex: 1; }
 .idea-row { width: 100%; display: block; padding: 10px 14px; border: 0; border-bottom: 1px solid var(--bd); background: transparent; cursor: pointer; text-align: left; }
 .idea-row:hover, .idea-row[aria-current="true"] { background: var(--hov); }
+.idea-row-draft { background: rgba(242, 201, 76, .05); }
+.idea-row-draft:hover { background: rgba(242, 201, 76, .1); }
 .idea-row[aria-current="true"] { box-shadow: inset 2px 0 var(--ac); }
 .idea-row b, .idea-row .t3 { display: block; }
 .idea-row .t3 { margin: 4px 0 6px; }
