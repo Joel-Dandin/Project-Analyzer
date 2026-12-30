@@ -456,6 +456,7 @@ document.addEventListener("click", event => {
     case "start": post(workspace.progress ? "cancel" : "start"); return;
     case "rescan": post("start"); return;
     case "choose": case "retry_save": post(action); return;
+    case "open-data-folder": post("open_data_folder"); return;
     case "dismiss-notice":
       post("dismiss_notice");
       workspace.notice = "";

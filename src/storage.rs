@@ -670,7 +670,18 @@ pub struct Store {
 impl Store {
     #[cfg(all(target_os = "windows", feature = "gui"))]
     pub fn webview_data_dir(&self) -> PathBuf {
-        self.path.with_file_name("WebView2")
+        let override_dir = std::env::var_os("PROJECT_ANALYSER_DATA_DIR");
+        let cache_dir = ProjectDirs::from("org", "Workspace Tools", "Project Analyser")
+            .map(|dirs| dirs.cache_dir().to_path_buf())
+            .unwrap_or_else(|| self.path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        webview_dir_for(override_dir.as_deref(), &cache_dir)
+    }
+
+    pub fn data_dir(&self) -> Result<PathBuf> {
+        self.path
+            .parent()
+            .map(Path::to_path_buf)
+            .context("Dashboard data path has no parent directory")
     }
 
     pub fn for_user() -> Result<Self> {
@@ -738,9 +749,37 @@ impl Store {
     }
 }
 
+#[cfg(any(all(target_os = "windows", feature = "gui"), test))]
+fn webview_dir_for(override_dir: Option<&std::ffi::OsStr>, cache_dir: &Path) -> PathBuf {
+    match override_dir {
+        Some(dir) => PathBuf::from(dir).join("WebView2"),
+        None => cache_dir.join("WebView2"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_and_webview_directories_follow_storage_location() -> Result<()> {
+        let override_dir = PathBuf::from("portable-data");
+        let store = Store {
+            path: override_dir.join("dashboard.json"),
+        };
+        let cache_dir = PathBuf::from("user-cache");
+
+        assert_eq!(store.data_dir()?, override_dir);
+        assert_eq!(
+            webview_dir_for(Some(std::ffi::OsStr::new("portable-data")), &cache_dir),
+            PathBuf::from("portable-data/WebView2")
+        );
+        assert_eq!(
+            webview_dir_for(None, &cache_dir),
+            PathBuf::from("user-cache/WebView2")
+        );
+        Ok(())
+    }
 
     #[test]
     fn migrates_v3_and_keeps_ideas_independent_of_projects_and_todos() -> Result<()> {

@@ -47,6 +47,7 @@ enum Command {
         report: String,
     },
     RetrySave,
+    OpenDataFolder,
     Open {
         id: String,
         target: launch::Action,
@@ -590,6 +591,35 @@ impl Dashboard {
                         self.notify("error", message);
                     }
                 },
+                Command::OpenDataFolder => {
+                    self.notice = None;
+                    let dir =
+                        self.store.as_ref().map(Store::data_dir).unwrap_or_else(|| {
+                            Store::for_user().and_then(|store| store.data_dir())
+                        });
+                    match dir {
+                        Ok(dir) => {
+                            let proxy = proxy.clone();
+                            thread::spawn(move || {
+                                let result = std::fs::create_dir_all(&dir)
+                                    .with_context(|| {
+                                        format!("Could not create app data folder {}.", dir.display())
+                                    })
+                                    .and_then(|()| {
+                                        opener::open(&dir).context(
+                                            "Could not open the app data folder in the file manager.",
+                                        )
+                                    });
+                                let _ = proxy.send_event(Message::Opened(result));
+                            });
+                        }
+                        Err(error) => {
+                            let message = error.to_string();
+                            self.notice = Some(message.clone());
+                            self.notify("error", message);
+                        }
+                    }
+                }
                 Command::Edit { id, edit } => self.edit(&id, edit, proxy),
                 _ => {}
             },
@@ -730,8 +760,8 @@ pub fn run() -> Result<()> {
         .build(&events)?;
     let proxy = events.create_proxy();
     let ipc = proxy.clone();
-    // WebView2 still needs a user-data folder in InPrivate mode. An explicit
-    // context prevents it from using <executable>.WebView2 next to the binary.
+    // WebView2 still needs a user-data folder in InPrivate mode. By default it
+    // lives under cache\WebView2 instead of next to the binary.
     #[cfg(target_os = "windows")]
     let mut context = {
         let path = Store::for_user()?.webview_data_dir();
@@ -899,6 +929,10 @@ mod tests {
                 target: launch::Action::Repository,
                 ..
             })
+        ));
+        assert!(matches!(
+            serde_json::from_str(r#"{"action":"open_data_folder"}"#),
+            Ok(Command::OpenDataFolder)
         ));
         assert!(dashboard_url(URL));
         assert_eq!(
